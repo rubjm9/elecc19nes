@@ -3,30 +3,32 @@ import {
   doc, 
   addDoc, 
   updateDoc, 
-  deleteDoc,
-  getDocs, 
+  getCountFromServer,
   query,
   where,
   onSnapshot,
   writeBatch,
   Timestamp,
-  waitForPendingWrites,
 } from 'firebase/firestore';
+import type { DocumentData } from 'firebase/firestore';
+import type { ElectionResultSnapshot, LegacyElectionResultSnapshot } from '../utils/electionResults';
+import {
+  callCastVote,
+  callCloseElection,
+  callAllocateVoterKeys,
+  callDeleteElection,
+  callDeleteMember,
+  callDeleteSession,
+  callGetMyVotes,
+  callOpenElection,
+  callReorderElections,
+  getRejectionReason,
+} from './functions';
 import { db } from './config';
-import bcrypt from 'bcryptjs';
 
-// Tipos actualizados para Firestore
-export interface FirestoreAdmin {
-  id?: string;
-  username: string;
-  pass: string;
-  role: 'manager' | 'superadmin';
-  name: string;
-  createdAt?: Timestamp;
-}
-
+// Tipos de Firestore
 export interface FirestoreMember {
-  id?: string;
+  id: string;
   name: string;
   email: string | null;
   key: string;
@@ -42,7 +44,20 @@ export interface FirestoreElection {
   description: string;
   positionsToElect: number;
   status: 'Abierta' | 'Cerrada' | 'Prevista';
+  /** Solo en desempates: ids de los empatados (las elecciones antiguas guardan nombres). */
   candidates?: string[];
+  /** Solo en desempates: elección de la que son una ronda. */
+  parentElectionId?: string;
+  /** Solo en desempates: número de ronda (1 = primer desempate). */
+  round?: number;
+  /** Censo elegible (ids de miembro) fijado al abrir la elección. */
+  eligibleIds?: string[];
+  /** Nombres de ese censo, para que los votantes (que no leen `members`) vean la papeleta. */
+  candidateNames?: { [memberId: string]: string };
+  /** Antiguo: censo por nombres. Se lee con `normalizeElection`; ya no se escribe. */
+  eligibleNames?: string[];
+  /** Resultado fijado al cerrar la elección (las elecciones antiguas lo guardan con nombres). */
+  result?: ElectionResultSnapshot | LegacyElectionResultSnapshot;
   sessionId: string;
   createdAt?: Timestamp;
 }
@@ -67,92 +82,26 @@ export interface FirestoreVote {
 
 /** Escritura local aplicada pero el servidor no confirmó a tiempo (p. ej. red inestable). */
 export const VOTE_CONFIRM_TIMEOUT_ERROR = 'VOTE_CONFIRM_TIMEOUT';
-/** Falta sessionId en el payload del voto. */
-export const VOTE_MISSING_SESSION_ERROR = 'MISSING_SESSION_ID';
+/** Convierte un rechazo del servidor en Error(motivo) para que la UI muestre un mensaje claro. */
+function toRejectionError(error: unknown): unknown {
+  const reason = getRejectionReason(error);
+  return reason ? new Error(reason) : error;
+}
 
 const VOTE_SERVER_CONFIRM_MS = 25_000;
+const MEMBER_BATCH_SIZE = 400;
+
+/** Ordena por createdAt ascendente para que, ante duplicados heredados, prevalezca el voto más reciente. */
+const sortVoteDocsByCreatedAt = <T extends { data: () => DocumentData | undefined }>(docs: T[]): T[] => {
+  const ms = (d: T) => {
+    const c = d.data()?.createdAt as Timestamp | undefined;
+    return c && typeof c.toMillis === 'function' ? c.toMillis() : 0;
+  };
+  return [...docs].sort((a, b) => ms(a) - ms(b));
+};
 
 // Servicios de Firestore
 export class FirestoreService {
-  // === ADMINISTRADORES ===
-  static async createAdmin(admin: Omit<FirestoreAdmin, 'id' | 'createdAt'>) {
-    try {
-      // Cifrar la contraseña antes de guardarla
-      const hashedPassword = await bcrypt.hash(admin.pass, 10);
-      
-      const docRef = await addDoc(collection(db, 'admins'), {
-        ...admin,
-        pass: hashedPassword,
-        createdAt: Timestamp.now()
-      });
-      return docRef.id;
-    } catch (error) {
-      console.error('Error creating admin:', error);
-      throw error;
-    }
-  }
-
-  static async deleteAdmin(adminId: string) {
-    try {
-      await deleteDoc(doc(db, 'admins', adminId));
-      console.log('Admin deleted successfully');
-      return true;
-    } catch (error) {
-      console.error('Error deleting admin:', error);
-      throw error;
-    }
-  }
-
-  static async getAdmins() {
-    try {
-      const querySnapshot = await getDocs(collection(db, 'admins'));
-      const admins: { [key: string]: FirestoreAdmin } = {};
-      
-      querySnapshot.forEach((doc) => {
-        const data = doc.data() as FirestoreAdmin;
-        // Usar el nombre como key para mantener compatibilidad
-        const adminKey = data.name.toLowerCase().replace(/\s+/g, '');
-        admins[adminKey] = { ...data, id: doc.id };
-      });
-      
-      return admins;
-    } catch (error) {
-      console.error('Error getting admins:', error);
-      throw error;
-    }
-  }
-
-  static async getAdminByCredentials(username: string, password: string) {
-    try {
-      const admins = await this.getAdmins();
-      
-      // Buscar admin por username
-      let admin = null;
-      let adminKey = '';
-      
-      for (const [key, adminData] of Object.entries(admins)) {
-        if (adminData.username === username) {
-          admin = adminData;
-          adminKey = key;
-          break;
-        }
-      }
-      
-      if (admin) {
-        // Verificar contraseña usando bcrypt
-        const isValidPassword = await bcrypt.compare(password, admin.pass);
-        if (isValidPassword) {
-          return { ...admin, id: adminKey };
-        }
-      }
-      
-      return null;
-    } catch (error) {
-      console.error('Error getting admin by credentials:', error);
-      throw error;
-    }
-  }
-
   // === SESIONES ===
   static async createSession(session: Omit<FirestoreSession, 'id' | 'createdAt'>) {
     try {
@@ -167,101 +116,50 @@ export class FirestoreService {
     }
   }
 
-  static async getSessions() {
-    try {
-      const querySnapshot = await getDocs(collection(db, 'sessions'));
-      const sessions: { [key: string]: FirestoreSession } = {};
-      
-      querySnapshot.forEach((doc) => {
-        sessions[doc.id] = { ...doc.data() as FirestoreSession, id: doc.id };
-      });
-      
-      return sessions;
-    } catch (error) {
-      console.error('Error getting sessions:', error);
-      throw error;
-    }
+  /** Cambia el nombre de la sesión (el orden de elecciones solo lo cambia reorderElections). */
+  static async renameSession(sessionId: string, name: string) {
+    await updateDoc(doc(db, 'sessions', sessionId), { name });
   }
 
-  static async getSessionsByCreator(createdBy: string) {
+  /**
+   * Reordena las elecciones en el servidor. Solo se pueden mover las 'Prevista': las abiertas y
+   * cerradas conservan su posición (ORDER_LOCKED).
+   */
+  static async reorderElections(sessionId: string, electionIds: string[]) {
     try {
-      const q = query(collection(db, 'sessions'), where('createdBy', '==', createdBy));
-      const querySnapshot = await getDocs(q);
-      const sessions: { [key: string]: FirestoreSession } = {};
-      
-      querySnapshot.forEach((doc) => {
-        sessions[doc.id] = { ...doc.data() as FirestoreSession, id: doc.id };
-      });
-      
-      return sessions;
-    } catch (error) {
-      console.error('Error getting sessions by creator:', error);
-      throw error;
-    }
-  }
-
-  static async updateSession(sessionId: string, updates: Partial<Pick<FirestoreSession, 'electionOrder' | 'name'>>) {
-    try {
-      const sessionRef = doc(db, 'sessions', sessionId);
-      await updateDoc(sessionRef, updates);
+      await callReorderElections({ sessionId, electionIds });
       return true;
     } catch (error) {
-      console.error('Error updating session:', error);
-      throw error;
+      console.error('Error reordering elections:', error);
+      throw toRejectionError(error);
     }
   }
 
+  /** Borrado en el servidor (superadmin): sesión, miembros, elecciones y votos, sin límite de 500. */
   static async deleteSession(sessionId: string) {
     try {
-      const [votesQ, electionsQ, membersQ] = [
-        query(collection(db, 'votes'), where('sessionId', '==', sessionId)),
-        query(collection(db, 'elections'), where('sessionId', '==', sessionId)),
-        query(collection(db, 'members'), where('sessionId', '==', sessionId))
-      ];
-      const [votesSnap, electionsSnap, membersSnap] = await Promise.all([
-        getDocs(votesQ),
-        getDocs(electionsQ),
-        getDocs(membersQ)
-      ]);
-      const batch = writeBatch(db);
-      votesSnap.docs.forEach((d) => batch.delete(d.ref));
-      electionsSnap.docs.forEach((d) => batch.delete(d.ref));
-      membersSnap.docs.forEach((d) => batch.delete(d.ref));
-      batch.delete(doc(db, 'sessions', sessionId));
-      await batch.commit();
+      await callDeleteSession({ sessionId });
       return true;
     } catch (error) {
       console.error('Error deleting session:', error);
-      throw error;
+      throw toRejectionError(error);
     }
   }
 
   // === MIEMBROS ===
-  static async createMember(member: Omit<FirestoreMember, 'id' | 'createdAt'>) {
-    try {
-      const docRef = await addDoc(collection(db, 'members'), {
-        ...member,
-        createdAt: Timestamp.now()
-      });
-      return docRef.id;
-    } catch (error) {
-      console.error('Error creating member:', error);
-      throw error;
-    }
-  }
-
+  /** Crea miembros en lotes de 400 (un WriteBatch admite como máximo 500 operaciones). */
   static async createMembers(members: Omit<FirestoreMember, 'id' | 'createdAt'>[]) {
     try {
-      const batch = writeBatch(db);
       const memberIds: string[] = [];
-
-      members.forEach((member) => {
-        const docRef = doc(collection(db, 'members'));
-        batch.set(docRef, { ...member, createdAt: Timestamp.now() });
-        memberIds.push(docRef.id);
-      });
-
-      await batch.commit();
+      for (let i = 0; i < members.length; i += MEMBER_BATCH_SIZE) {
+        const batch = writeBatch(db);
+        members.slice(i, i + MEMBER_BATCH_SIZE).forEach((member) => {
+          const docRef = doc(collection(db, 'members'));
+          batch.set(docRef, { ...member, createdAt: Timestamp.now() });
+          memberIds.push(docRef.id);
+        });
+        await batch.commit();
+      }
       return memberIds;
     } catch (error) {
       console.error('Error creating members:', error);
@@ -269,38 +167,16 @@ export class FirestoreService {
     }
   }
 
-  static async getMembersBySession(sessionId: string) {
-    try {
-      const q = query(collection(db, 'members'), where('sessionId', '==', sessionId));
-      const querySnapshot = await getDocs(q);
-      const members: FirestoreMember[] = [];
-      
-      querySnapshot.forEach((doc) => {
-        members.push({ ...doc.data() as FirestoreMember, id: doc.id });
-      });
-      
-      return members;
-    } catch (error) {
-      console.error('Error getting members by session:', error);
-      throw error;
+  /** Reserva claves nuevas en el servidor: únicas entre sí y en toda la base de datos. */
+  static async allocateUniqueKeys(count: number): Promise<string[]> {
+    if (count <= 0) return [];
+    const keys: string[] = [];
+    // El servidor admite hasta 2000 por llamada.
+    for (let done = 0; done < count; done += 2000) {
+      const res = await callAllocateVoterKeys({ count: Math.min(2000, count - done) });
+      keys.push(...res.data.keys);
     }
-  }
-
-  static async findMemberByKey(key: string) {
-    try {
-      const q = query(collection(db, 'members'), where('key', '==', key));
-      const querySnapshot = await getDocs(q);
-      
-      if (!querySnapshot.empty) {
-        const doc = querySnapshot.docs[0];
-        return { ...doc.data() as FirestoreMember, id: doc.id };
-      }
-      
-      return null;
-    } catch (error) {
-      console.error('Error finding member by key:', error);
-      throw error;
-    }
+    return keys;
   }
 
   static async updateMember(memberId: string, updates: Partial<FirestoreMember>) {
@@ -313,13 +189,14 @@ export class FirestoreService {
     }
   }
 
+  /** Borrado en el servidor (superadmin): el miembro y los votos emitidos con su clave. */
   static async deleteMember(memberId: string) {
     try {
-      await deleteDoc(doc(db, 'members', memberId));
+      await callDeleteMember({ memberId });
       return true;
     } catch (error) {
       console.error('Error deleting member:', error);
-      throw error;
+      throw toRejectionError(error);
     }
   }
 
@@ -337,224 +214,86 @@ export class FirestoreService {
     }
   }
 
-  static async getElectionsBySession(sessionId: string) {
+  /** Abre la elección en el servidor fijando el censo elegible (sin personas ya elegidas). */
+  static async openElection(sessionId: string, electionId: string) {
     try {
-      const q = query(collection(db, 'elections'), where('sessionId', '==', sessionId));
-      const querySnapshot = await getDocs(q);
-      const elections: { [key: string]: FirestoreElection } = {};
-      
-      querySnapshot.forEach((doc) => {
-        elections[doc.id] = { ...doc.data() as FirestoreElection, id: doc.id };
-      });
-      
-      return elections;
+      const res = await callOpenElection({ sessionId, electionId });
+      return res.data;
     } catch (error) {
-      console.error('Error getting elections by session:', error);
-      throw error;
+      console.error('Error opening election:', error);
+      throw toRejectionError(error);
     }
   }
 
-  static async updateElection(electionId: string, updates: Partial<FirestoreElection>) {
+  /**
+   * Cierra la elección en el servidor: fija el resultado y, si hay empate entre elegibles,
+   * crea la ronda de desempate (idempotente).
+   */
+  static async closeElection(sessionId: string, electionId: string) {
     try {
-      const electionRef = doc(db, 'elections', electionId);
-      await updateDoc(electionRef, updates);
+      const res = await callCloseElection({ sessionId, electionId });
+      return res.data;
     } catch (error) {
-      console.error('Error updating election:', error);
-      throw error;
+      console.error('Error closing election:', error);
+      throw toRejectionError(error);
     }
   }
 
-  static async deleteElection(electionId: string) {
+  /** Borrado en el servidor (superadmin): elección, sus desempates y sus votos. */
+  static async deleteElection(electionId: string, sessionId?: string) {
     try {
-      const votesQ = query(collection(db, 'votes'), where('electionId', '==', electionId));
-      const votesSnap = await getDocs(votesQ);
-      const batch = writeBatch(db);
-      votesSnap.docs.forEach((d) => batch.delete(d.ref));
-      batch.delete(doc(db, 'elections', electionId));
-      await batch.commit();
+      await callDeleteElection({ electionId, sessionId });
       return true;
     } catch (error) {
       console.error('Error deleting election:', error);
-      throw error;
+      throw toRejectionError(error);
     }
   }
 
   // === VOTOS ===
-  static async castVote(vote: Omit<FirestoreVote, 'id' | 'createdAt'>) {
+  /**
+   * Registra el voto en el servidor (Cloud Function `castVote`). La identidad (sesión, miembro y
+   * clave) sale de los claims de Auth del votante; el servidor valida elección Abierta, votante
+   * Presente y selecciones dentro del censo elegible.
+   */
+  static async castVote(vote: { electionId: string; selections: string[] }) {
     try {
-      if (!vote.sessionId || String(vote.sessionId).trim() === '') {
-        throw new Error(VOTE_MISSING_SESSION_ERROR);
-      }
-
-      // Primero, verificar si ya existe un voto para esta combinación
-      const q = query(
-        collection(db, 'votes'), 
-        where('voterKey', '==', vote.voterKey),
-        where('electionId', '==', vote.electionId)
-      );
-      
-      const existingVotes = await getDocs(q);
-      
-      if (!existingVotes.empty) {
-        // Actualizar voto existente (incluye sessionId por si un documento antiguo quedó mal etiquetado)
-        const existingVoteDoc = existingVotes.docs[0];
-        await updateDoc(existingVoteDoc.ref, {
-          selections: vote.selections,
-          sessionId: vote.sessionId,
-          createdAt: Timestamp.now()
-        });
-        await Promise.race([
-          waitForPendingWrites(db),
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const res = await Promise.race([
+          callCastVote({ electionId: vote.electionId, selections: vote.selections }),
           new Promise<never>((_, reject) => {
-            setTimeout(() => reject(new Error(VOTE_CONFIRM_TIMEOUT_ERROR)), VOTE_SERVER_CONFIRM_MS);
+            timer = setTimeout(() => reject(new Error(VOTE_CONFIRM_TIMEOUT_ERROR)), VOTE_SERVER_CONFIRM_MS);
           }),
         ]);
-        return existingVoteDoc.id;
-      } else {
-        // Crear nuevo voto
-        const docRef = await addDoc(collection(db, 'votes'), {
-          ...vote,
-          createdAt: Timestamp.now()
-        });
-        await Promise.race([
-          waitForPendingWrites(db),
-          new Promise<never>((_, reject) => {
-            setTimeout(() => reject(new Error(VOTE_CONFIRM_TIMEOUT_ERROR)), VOTE_SERVER_CONFIRM_MS);
-          }),
-        ]);
-        return docRef.id;
+        return res.data.voteId;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     } catch (error) {
       console.error('Error casting vote:', error);
-      throw error;
+      throw toRejectionError(error);
     }
   }
 
-  static async getVotesBySession(sessionId: string) {
-    try {
-      const q = query(collection(db, 'votes'), where('sessionId', '==', sessionId));
-      const querySnapshot = await getDocs(q);
-      const votes: { [voterKey: string]: { [electionId: string]: string[] } } = {};
-      
-      querySnapshot.forEach((doc) => {
-        const vote = doc.data() as FirestoreVote;
-        if (!votes[vote.voterKey]) {
-          votes[vote.voterKey] = {};
-        }
-        votes[vote.voterKey][vote.electionId] = vote.selections;
-      });
-      
-      return votes;
-    } catch (error) {
-      console.error('Error getting votes by session:', error);
-      throw error;
-    }
-  }
-
-  static async getVotesByVoter(voterKey: string, sessionId: string) {
-    try {
-      const q = query(
-        collection(db, 'votes'),
-        where('voterKey', '==', voterKey),
-        where('sessionId', '==', sessionId)
-      );
-      const querySnapshot = await getDocs(q);
-      const votes: { [electionId: string]: string[] } = {};
-      
-      querySnapshot.forEach((docSnap) => {
-        const vote = docSnap.data() as FirestoreVote;
-        votes[vote.electionId] = vote.selections;
-      });
-      
-      return votes;
-    } catch (error) {
-      console.error('Error getting votes by voter:', error);
-      throw error;
-    }
-  }
-
-  static async getAllVotes() {
-    try {
-      const querySnapshot = await getDocs(collection(db, 'votes'));
-      const votes: { [voterKey: string]: { [electionId: string]: string[] } } = {};
-      
-      querySnapshot.forEach((doc) => {
-        const vote = doc.data() as FirestoreVote;
-        if (!votes[vote.voterKey]) {
-          votes[vote.voterKey] = {};
-        }
-        votes[vote.voterKey][vote.electionId] = vote.selections;
-      });
-      
-      return votes;
-    } catch (error) {
-      console.error('Error getting all votes:', error);
-      throw error;
-    }
-  }
-
-  // === UTILIDADES ===
-  static async initializeDefaultAdmins() {
-    try {
-      const admins = await this.getAdmins();
-      
-      // Verificar si los admins existentes tienen el campo username
-      const hasValidAdmins = Object.values(admins).some(admin => admin.username);
-      
-      // Si no hay admins válidos, limpiar y recrear
-      if (Object.keys(admins).length === 0 || !hasValidAdmins) {
-        console.log('Recreating default admins with proper structure...');
-        
-        // Limpiar admins existentes si no tienen la estructura correcta
-        if (!hasValidAdmins && Object.keys(admins).length > 0) {
-          await this.clearAdmins();
-        }
-        
-        await this.createAdmin({
-          username: 'admin',
-          pass: '1234',
-          role: 'manager',
-          name: 'Admin General'
-        });
-        
-        await this.createAdmin({
-          username: 'superadmin',
-          pass: 'super',
-          role: 'superadmin',
-          name: 'Super Admin'
-        });
-        
-        console.log('Default admins created successfully');
-      } else {
-        console.log('Valid admins already exist');
-      }
-    } catch (error) {
-      console.error('Error initializing default admins:', error);
-    }
-  }
-
-  static async clearAdmins() {
-    try {
-      const querySnapshot = await getDocs(collection(db, 'admins'));
-      const batch = writeBatch(db);
-      
-      querySnapshot.docs.forEach((docSnapshot) => {
-        batch.delete(docSnapshot.ref);
-      });
-      
-      await batch.commit();
-      console.log('Existing admins cleared');
-    } catch (error) {
-      console.error('Error clearing admins:', error);
-      throw error;
-    }
+  /** Votos propios del votante autenticado (los votantes no pueden leer la colección votes). */
+  static async getMyVotes(): Promise<{ [electionId: string]: string[] }> {
+    const res = await callGetMyVotes();
+    return res.data.votes ?? {};
   }
 
   // === SUSCRIPCIONES EN TIEMPO REAL ===
   
-  // Escuchar cambios en todas las sesiones
-  static subscribeToSessions(callback: (sessions: { [key: string]: FirestoreSession }) => void) {
-    return onSnapshot(collection(db, 'sessions'), (snapshot) => {
+  // Escuchar las sesiones de un administrador (createdBy) o todas (null: superadmin).
+  static subscribeToSessions(
+    createdBy: string | null,
+    callback: (sessions: { [key: string]: FirestoreSession }) => void,
+    onError?: (error: Error) => void
+  ) {
+    const source = createdBy === null
+      ? collection(db, 'sessions')
+      : query(collection(db, 'sessions'), where('createdBy', '==', createdBy));
+    return onSnapshot(source, (snapshot) => {
       const sessions: { [key: string]: FirestoreSession } = {};
       snapshot.forEach((doc) => {
         sessions[doc.id] = { ...doc.data() as FirestoreSession, id: doc.id };
@@ -562,11 +301,18 @@ export class FirestoreService {
       callback(sessions);
     }, (error) => {
       console.error('Error in subscribeToSessions:', error);
+      onError?.(error);
     });
   }
 
+  /** Cuántos miembros tiene cada sesión (consulta de agregación: no descarga los documentos). */
+  static async countMembers(sessionId: string): Promise<number> {
+    const snap = await getCountFromServer(query(collection(db, 'members'), where('sessionId', '==', sessionId)));
+    return snap.data().count;
+  }
+
   // Escuchar cambios en una sesión específica
-  static subscribeToSession(sessionId: string, callback: (session: FirestoreSession | null) => void) {
+  static subscribeToSession(sessionId: string, callback: (session: FirestoreSession | null) => void, onError?: (error: Error) => void) {
     return onSnapshot(doc(db, 'sessions', sessionId), (snapshot) => {
       if (snapshot.exists()) {
         callback({ ...snapshot.data() as FirestoreSession, id: snapshot.id });
@@ -575,11 +321,12 @@ export class FirestoreService {
       }
     }, (error) => {
       console.error('Error in subscribeToSession:', error);
+      onError?.(error);
     });
   }
 
   // Escuchar cambios en miembros de una sesión
-  static subscribeToMembers(sessionId: string, callback: (members: FirestoreMember[]) => void) {
+  static subscribeToMembers(sessionId: string, callback: (members: FirestoreMember[]) => void, onError?: (error: Error) => void) {
     const q = query(collection(db, 'members'), where('sessionId', '==', sessionId));
     return onSnapshot(q, (snapshot) => {
       const members: FirestoreMember[] = [];
@@ -589,11 +336,12 @@ export class FirestoreService {
       callback(members);
     }, (error) => {
       console.error('Error in subscribeToMembers:', error);
+      onError?.(error);
     });
   }
 
   // Escuchar cambios en elecciones de una sesión
-  static subscribeToElections(sessionId: string, callback: (elections: { [key: string]: FirestoreElection }) => void) {
+  static subscribeToElections(sessionId: string, callback: (elections: { [key: string]: FirestoreElection }) => void, onError?: (error: Error) => void) {
     const q = query(collection(db, 'elections'), where('sessionId', '==', sessionId));
     return onSnapshot(q, (snapshot) => {
       const elections: { [key: string]: FirestoreElection } = {};
@@ -603,15 +351,16 @@ export class FirestoreService {
       callback(elections);
     }, (error) => {
       console.error('Error in subscribeToElections:', error);
+      onError?.(error);
     });
   }
 
   // Escuchar cambios en votos de una sesión
-  static subscribeToVotes(sessionId: string, callback: (votes: { [voterKey: string]: { [electionId: string]: string[] } }) => void) {
+  static subscribeToVotes(sessionId: string, callback: (votes: { [voterKey: string]: { [electionId: string]: string[] } }) => void, onError?: (error: Error) => void) {
     const q = query(collection(db, 'votes'), where('sessionId', '==', sessionId));
     return onSnapshot(q, (snapshot) => {
       const votes: { [voterKey: string]: { [electionId: string]: string[] } } = {};
-      snapshot.forEach((doc) => {
+      sortVoteDocsByCreatedAt(snapshot.docs).forEach((doc) => {
         const vote = doc.data() as FirestoreVote;
         if (!votes[vote.voterKey]) {
           votes[vote.voterKey] = {};
@@ -621,37 +370,7 @@ export class FirestoreService {
       callback(votes);
     }, (error) => {
       console.error('Error in subscribeToVotes:', error);
-    });
-  }
-
-  // Escuchar cambios en votos de una elección específica
-  static subscribeToVotesByElection(electionId: string, callback: (votes: { [voterKey: string]: string[] }) => void) {
-    const q = query(collection(db, 'votes'), where('electionId', '==', electionId));
-    return onSnapshot(q, (snapshot) => {
-      const votes: { [voterKey: string]: string[] } = {};
-      snapshot.forEach((doc) => {
-        const vote = doc.data() as FirestoreVote;
-        votes[vote.voterKey] = vote.selections;
-      });
-      callback(votes);
-    }, (error) => {
-      console.error('Error in subscribeToVotesByElection:', error);
-    });
-  }
-
-  // Escuchar cambios en administradores
-  static subscribeToAdmins(callback: (admins: { [key: string]: FirestoreAdmin }) => void) {
-    return onSnapshot(collection(db, 'admins'), (snapshot) => {
-      const admins: { [key: string]: FirestoreAdmin } = {};
-      snapshot.forEach((doc) => {
-        const data = doc.data() as FirestoreAdmin;
-        // Usar el nombre como key para mantener compatibilidad
-        const adminKey = data.name.toLowerCase().replace(/\s+/g, '');
-        admins[adminKey] = { ...data, id: doc.id };
-      });
-      callback(admins);
-    }, (error) => {
-      console.error('Error in subscribeToAdmins:', error);
+      onError?.(error);
     });
   }
 }

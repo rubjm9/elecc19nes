@@ -1,83 +1,48 @@
-import React, { useState } from 'react';
-import { Button } from '../components/ui';
-import type { HomePageProps } from '../types';
+import { useRef, useState } from 'react';
+import { CodeInput } from '../components/ui';
+import { gsap, useGSAP, prefersReducedMotion } from '../lib/motion';
 
-export const HomePage: React.FC<HomePageProps> = ({ onLogin, onAdminClick, error, loading = false }) => {
-  const [voterKey, setVoterKey] = useState('');
+interface Props {
+  onLogin: (key: string) => void;
+  onAdminClick: () => void;
+  error: string;
+  loading?: boolean;
+}
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (voterKey.trim()) {
-      onLogin(voterKey.trim());
-    }
-  };
+export function HomePage({ onLogin, onAdminClick, error, loading = false }: Props) {
+  const [key, setKey] = useState('');
+  const errRef = useRef<HTMLDivElement>(null);
+  const handleSubmit = (e: React.FormEvent) => { e.preventDefault(); if (key && !loading) onLogin(key); };
+
+  // El mensaje de error entra con un pequeño temblor para indicar "inténtalo de nuevo"
+  useGSAP(() => {
+    if (!error || !errRef.current || prefersReducedMotion()) return;
+    gsap.fromTo(errRef.current, { x: -10, opacity: 0 }, { x: 0, opacity: 1, duration: 0.7, ease: 'elastic.out(1, 0.35)' });
+  }, { dependencies: [error] });
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-cyan-50 via-white to-cyan-100 flex items-center justify-center p-4">
-      <div className="max-w-md w-full space-y-8">
-        <div className="text-center">
-          <h1 className="text-4xl font-bold text-cyan-600 mb-2">
-            Elecc19nes
-          </h1>
-          <p className="text-slate-600 text-lg">
-            Sistema de Votación Digital
-          </p>
-        </div>
-
-        <div className="bg-white rounded-2xl shadow-xl p-8 space-y-6">
-          <div className="text-center">
-            <h2 className="text-2xl font-bold text-slate-800 mb-2">
-              Acceso de Votantes
-            </h2>
-            <p className="text-slate-600">
-              Ingresa tu clave de acceso de 5 dígitos
-            </p>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <input
-                type="text"
-                value={voterKey}
-                onChange={(e) => setVoterKey(e.target.value)}
-                placeholder="Clave de acceso"
-                className="w-full bg-slate-50 border border-slate-200 rounded-lg p-4 text-center text-2xl font-mono tracking-widest focus:outline-none focus:border-cyan-500 transition-colors"
-                maxLength={5}
-                disabled={loading}
-              />
-            </div>
-
-            {error && (
-              <div className="bg-red-50 border border-red-200 rounded-lg p-3">
-                <p className="text-red-600 text-sm text-center">{error}</p>
-              </div>
-            )}
-
-            <Button
-              type="submit"
-              className="w-full"
-              disabled={!voterKey.trim() || loading}
-              loading={loading}
-            >
-              {loading ? 'Verificando...' : 'Acceder'}
-            </Button>
-          </form>
-
-          <div className="text-center">
-            <button
-              onClick={onAdminClick}
-              className="text-cyan-600 hover:text-cyan-700 font-medium text-sm underline"
-              disabled={loading}
-            >
-              Acceso Administrativo
-            </button>
-          </div>
-        </div>
-
-        <div className="text-center text-slate-500 text-sm">
-          <p>© 2024 Elecc19nes. Sistema de votación digital.</p>
-        </div>
+    <div className="card-surface p-6 sm:p-7" data-reveal>
+      <h2 className="text-2xl font-extrabold text-cyan-900">Acceso de votantes</h2>
+      <p className="mt-1 mb-6 text-slate-500">Introduce la clave de 5 caracteres que has recibido.</p>
+      <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+        <CodeInput value={key} onChange={setKey} disabled={loading} invalid={Boolean(error)} />
+        <button type="submit" className="btn-primary w-full" disabled={loading || key.length === 0}>
+          {loading ? (
+            <span className="flex items-center justify-center gap-2">
+              <span className="animate-spin rounded-full h-5 w-5 border-2 border-white border-t-transparent" />
+              Conectando…
+            </span>
+          ) : (
+            'Entrar a la sesión'
+          )}
+        </button>
+      </form>
+      {error && <div ref={errRef} role="alert" className="mt-4 rounded-2xl bg-rose-50 border border-rose-200 p-3"><p className="text-rose-700 text-sm text-center font-medium">{error}</p></div>}
+      <div className="mt-6 pt-5 border-t border-cyan-900/10 text-center">
+        <button type="button" onClick={() => !loading && onAdminClick()} className="btn-soft text-sm">
+          Acceso administrador
+        </button>
       </div>
     </div>
   );
-};
+}

@@ -44,19 +44,15 @@ export VITE_FIREBASE_AUTH_DOMAIN="tu_proyecto.firebaseapp.com"
 
 ## 🔐 Configuración de Seguridad
 
-### Reglas de Firestore Recomendadas
-```javascript
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    // Solo permitir lectura/escritura desde tu aplicación
-    match /{document=**} {
-      allow read, write: if request.auth != null || 
-        request.origin.matches('https://tu-dominio.com');
-    }
-  }
-}
-```
+### Reglas de Firestore
+Las reglas vigentes están en [`firestore.rules`](firestore.rules) (con tests en `tests/rules`). Resumen:
+- Todo acceso exige Firebase Auth: administradores (email/contraseña, claims `role` y `username`) o votantes anónimos con claims de sesión.
+- Un administrador solo lee y gestiona **sus** sesiones (`createdBy == username`) y su censo, elecciones y votos; el superadministrador, todas.
+- Los votos, la apertura/cierre, los resultados, el orden de las elecciones y los borrados los hace únicamente el servidor (Cloud Functions).
+- No uses reglas del tipo `allow read, write: if true` ni `request.origin` (no existe en las reglas de Firestore).
+
+### App Check (opcional, recomendado en producción)
+Reduce el abuso desde clientes que no son tu web. Ver [`MIGRATION.md`](MIGRATION.md#app-check) para activarlo sin romper el desarrollo local.
 
 ### Restricciones de API Key
 - Limita la clave a solo tu dominio
@@ -72,6 +68,14 @@ service cloud.firestore {
 - [ ] Reglas de Firestore actualizadas
 - [ ] Restricciones de API configuradas
 - [ ] Alerta de GitHub cerrada
+
+## 📱 Equipos compartidos (un votante usa el móvil de otro)
+
+Cuando alguien cierra sesión y otra persona entra con su clave en el mismo navegador:
+
+- Cada login de votante hace `signOut` y crea un usuario anónimo **nuevo** (otro uid, sin claims); tras canjear la clave se renueva el token (`getIdTokenResult(true)`) y se comprueba que trae exactamente los claims de esa persona.
+- Los listeners de Firestore se cancelan al desmontar la pantalla y la caché local es la **de memoria** (por defecto): no se activa la persistencia en IndexedDB (lo vigila `src/firebase/noPersistence.test.ts`).
+- Auth se comparte entre pestañas: si otra pestaña cierra sesión o entra con otra clave, la pantalla anterior vuelve a la portada y no puede emitir votos con la identidad de la otra persona.
 
 ## 🆘 En Caso de Compromiso
 

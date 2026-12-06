@@ -1,186 +1,165 @@
 import { useEffect, useState } from 'react';
 import { FirestoreService } from '../firebase/firestoreService';
-import type { 
-  FirestoreSession, 
-  FirestoreMember, 
-  FirestoreElection, 
-  FirestoreAdmin
+import type {
+  FirestoreSession,
+  FirestoreMember,
+  FirestoreElection,
 } from '../firebase/firestoreService';
 import type { Unsubscribe } from 'firebase/firestore';
 
-// Hook para escuchar cambios en todas las sesiones
-export const useRealtimeSessions = () => {
+/**
+ * Las suscripciones informan del error (p. ej. permiso denegado por las reglas) en vez de dejar
+ * la pantalla cargando para siempre: se marca como lista y se expone `error`.
+ */
+
+// Hook para escuchar las sesiones del administrador: las propias (`createdBy`) o todas (superadmin: null).
+// Las reglas de Firestore exigen que la consulta de un admin esté filtrada por su `createdBy`.
+export const useRealtimeSessions = (enabled: boolean = true, createdBy: string | null = null) => {
   const [sessions, setSessions] = useState<{ [key: string]: FirestoreSession }>({});
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setLoading(true);
-    const unsubscribe = FirestoreService.subscribeToSessions((updatedSessions) => {
-      setSessions(updatedSessions);
+    if (!enabled) {
+      setSessions({});
       setLoading(false);
-      setError(null);
-    });
+      return;
+    }
+    setLoading(true);
+    const unsubscribe = FirestoreService.subscribeToSessions(
+      createdBy,
+      (updatedSessions) => {
+        setSessions(updatedSessions);
+        setLoading(false);
+        setError(null);
+      },
+      (err) => {
+        setError(err.message);
+        setLoading(false);
+      }
+    );
 
     return () => {
       unsubscribe();
     };
-  }, []);
+  }, [enabled, createdBy]);
 
   return { sessions, loading, error };
 };
 
-// Hook para escuchar cambios en una sesión específica (incluyendo miembros y elecciones)
-export const useRealtimeSession = (sessionId: string | null) => {
+export interface RealtimeSessionOptions {
+  /** Suscribirse a los miembros (solo administradores; los votantes no pueden leerlos). */
+  members?: boolean;
+}
+
+// Hook para escuchar cambios en una sesión específica (incluyendo miembros y elecciones).
+// `membersReady` / `electionsReady` indican que ya llegó el primer snapshot de esa colección,
+// para distinguir "aún cargando" de "realmente vacío".
+export const useRealtimeSession = (sessionId: string | null, options: RealtimeSessionOptions = {}) => {
+  const withMembers = options.members !== false;
   const [session, setSession] = useState<FirestoreSession | null>(null);
   const [members, setMembers] = useState<FirestoreMember[]>([]);
   const [elections, setElections] = useState<{ [key: string]: FirestoreElection }>({});
-  const [loading, setLoading] = useState(true);
+  const [sessionReady, setSessionReady] = useState(false);
+  const [membersReady, setMembersReady] = useState(false);
+  const [electionsReady, setElectionsReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    setSessionReady(false);
+    setMembersReady(!withMembers);
+    setElectionsReady(false);
+    setError(null);
     if (!sessionId) {
       setSession(null);
       setMembers([]);
       setElections({});
-      setLoading(false);
       return;
     }
 
-    setLoading(true);
     const unsubscribes: Unsubscribe[] = [];
+    const fail = (markReady: () => void) => (err: Error) => {
+      setError(err.message);
+      markReady();
+    };
 
-    // Suscribirse a la sesión
-    const unsubscribeSession = FirestoreService.subscribeToSession(sessionId, (updatedSession) => {
-      setSession(updatedSession);
-    });
-    unsubscribes.push(unsubscribeSession);
+    unsubscribes.push(
+      FirestoreService.subscribeToSession(
+        sessionId,
+        (updatedSession) => {
+          setSession(updatedSession);
+          setSessionReady(true);
+        },
+        fail(() => setSessionReady(true))
+      )
+    );
 
-    // Suscribirse a los miembros
-    const unsubscribeMembers = FirestoreService.subscribeToMembers(sessionId, (updatedMembers) => {
-      setMembers(updatedMembers);
-    });
-    unsubscribes.push(unsubscribeMembers);
+    if (withMembers) {
+      unsubscribes.push(
+        FirestoreService.subscribeToMembers(
+          sessionId,
+          (updatedMembers) => {
+            setMembers(updatedMembers);
+            setMembersReady(true);
+          },
+          fail(() => setMembersReady(true))
+        )
+      );
+    } else {
+      setMembers([]);
+    }
 
-    // Suscribirse a las elecciones
-    const unsubscribeElections = FirestoreService.subscribeToElections(sessionId, (updatedElections) => {
-      setElections(updatedElections);
-      setLoading(false);
-      setError(null);
-    });
-    unsubscribes.push(unsubscribeElections);
+    unsubscribes.push(
+      FirestoreService.subscribeToElections(
+        sessionId,
+        (updatedElections) => {
+          setElections(updatedElections);
+          setElectionsReady(true);
+        },
+        fail(() => setElectionsReady(true))
+      )
+    );
 
     return () => {
-      unsubscribes.forEach(unsubscribe => unsubscribe());
+      unsubscribes.forEach((unsubscribe) => unsubscribe());
     };
-  }, [sessionId]);
+  }, [sessionId, withMembers]);
 
-  return { session, members, elections, loading, error };
+  const loading = !!sessionId && !(sessionReady && membersReady && electionsReady);
+  return { session, members, elections, loading, membersReady, electionsReady, error };
 };
 
-// Hook para escuchar cambios en votos
-export const useRealtimeVotes = (sessionId: string | null, electionId?: string | null) => {
+// Hook para escuchar los votos de una sesión (solo administradores; los votantes usan getMyVotes).
+export const useRealtimeVotes = (sessionId: string | null, enabled: boolean = true) => {
   const [votes, setVotes] = useState<{ [voterKey: string]: { [electionId: string]: string[] } }>({});
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!!sessionId && enabled);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!sessionId) {
+    if (!sessionId || !enabled) {
       setVotes({});
       setLoading(false);
       return;
     }
 
     setLoading(true);
-    let unsubscribe: Unsubscribe;
-
-    if (electionId) {
-      // Suscribirse solo a votos de una elección específica
-      unsubscribe = FirestoreService.subscribeToVotesByElection(electionId, (electionVotes) => {
-        // Convertir el formato para mantener compatibilidad
-        const formattedVotes: { [voterKey: string]: { [electionId: string]: string[] } } = {};
-        Object.entries(electionVotes).forEach(([voterKey, selections]) => {
-          formattedVotes[voterKey] = { [electionId]: selections };
-        });
-        setVotes(formattedVotes);
-        setLoading(false);
-        setError(null);
-      });
-    } else {
-      // Suscribirse a todos los votos de la sesión
-      unsubscribe = FirestoreService.subscribeToVotes(sessionId, (updatedVotes) => {
+    const unsubscribe = FirestoreService.subscribeToVotes(
+      sessionId,
+      (updatedVotes) => {
         setVotes(updatedVotes);
         setLoading(false);
         setError(null);
-      });
-    }
+      },
+      (err) => {
+        setError(err.message);
+        setLoading(false);
+      }
+    );
 
     return () => {
       unsubscribe();
     };
-  }, [sessionId, electionId]);
+  }, [sessionId, enabled]);
 
   return { votes, loading, error };
-};
-
-// Hook para escuchar cambios en administradores
-export const useRealtimeAdmins = () => {
-  const [admins, setAdmins] = useState<{ [key: string]: FirestoreAdmin }>({});
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setLoading(true);
-    const unsubscribe = FirestoreService.subscribeToAdmins((updatedAdmins) => {
-      setAdmins(updatedAdmins);
-      setLoading(false);
-      setError(null);
-    });
-
-    return () => {
-      unsubscribe();
-    };
-  }, []);
-
-  return { admins, loading, error };
-};
-
-// Hook para escuchar cambios en elecciones de una sesión
-export const useRealtimeElections = (sessionId: string | null) => {
-  const [elections, setElections] = useState<{ [key: string]: FirestoreElection }>({});
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [isSubscribed, setIsSubscribed] = useState(false);
-
-  useEffect(() => {
-    if (!sessionId) {
-      setElections({});
-      setLoading(false);
-      setIsSubscribed(false);
-      return;
-    }
-
-    setLoading(true);
-    setIsSubscribed(false);
-    
-    try {
-      const unsubscribe = FirestoreService.subscribeToElections(sessionId, (updatedElections) => {
-        setElections(updatedElections);
-        setLoading(false);
-        setIsSubscribed(true);
-        setError(null);
-      });
-
-      return () => {
-        unsubscribe();
-        setIsSubscribed(false);
-      };
-    } catch (err) {
-      console.error('useRealtimeElections - Error al establecer suscripción:', err);
-      setError(err instanceof Error ? err.message : 'Error desconocido');
-      setLoading(false);
-    }
-  }, [sessionId]);
-
-  return { elections, loading, error, isSubscribed };
 };

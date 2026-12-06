@@ -1,15 +1,5 @@
 
-/** Alfabeto sin 0, O ni Q para evitar confusiones al dictar o leer credenciales (solo ASCII; no incluye ñ). */
-const VOTER_KEY_ALPHABET = '123456789ABCDEFGHIJKLMNPRSTUVWXYZ';
-
-// Generar clave única de 5 caracteres
-export const generateKey = (): string => {
-  let out = '';
-  for (let i = 0; i < 5; i++) {
-    out += VOTER_KEY_ALPHABET[Math.floor(Math.random() * VOTER_KEY_ALPHABET.length)];
-  }
-  return out;
-};
+export { generateKey, generateUniqueKeys, normalizeVoterKey, isWellFormedVoterKey } from './voterKeys';
 
 // Generar ID único para elementos
 export const generateId = (prefix: string = 'id'): string => {
@@ -30,7 +20,7 @@ export const isValidEmail = (email: string): boolean => {
 // Limpiar y validar lista de miembros
 export const parseMembersList = (membersList: string): { memberData: Array<{ name: string; email: string | null }>; duplicates: string[] } => {
   const names = new Set<string>();
-  let duplicates: string[] = [];
+  const duplicates: string[] = [];
   
   const memberData = membersList
     .split('\n')
@@ -100,12 +90,17 @@ export const validateVoteSelections = (selections: string[]): { isValid: boolean
 };
 
 export {
-  getCandidateNamesForElectionTally,
+  getCandidateIdsForElectionTally,
   getBallotBaseMembers,
   getElectionVoteArrays,
-  getElectedNamesForClosedElection,
-  getExcludedNamesForElection,
+  getElectedIdsForClosedElection,
+  getExcludedIdsForElection,
+  findParentElection,
+  findTiebreakerElection,
+  findRootElection,
+  buildElectionResultSnapshot,
+  getElectionOutcome,
   voteSelectionsConflictWithExcluded,
   voteSelectionsConflictWithPriorSessionElected,
 } from './sessionElectedExclusions';
-export type { MemberForElectionTally, ElectionForExclusion, SessionVotesMap } from './sessionElectedExclusions';
+export type { MemberForElectionTally, ElectionForExclusion, SessionVotesMap, ElectionOutcome } from './sessionElectedExclusions';

@@ -14,6 +14,37 @@ export interface TiebreakComputation {
   tiedVoteCount: number;
 }
 
+/**
+ * Resultado fijado al cerrar una elección (se guarda en Firestore). Todo son ids de miembro.
+ * Sin arrays anidados: Firestore no los admite.
+ */
+export interface ElectionResultSnapshot {
+  /** Elegidos sin ambigüedad (ganadores claros). */
+  electedIds: string[];
+  /** Empatados en el corte; si no está vacío hay que resolver con una ronda de desempate. */
+  tiedIds: string[];
+  tiebreakerPositions: number;
+  tiedVoteCount: number;
+  tally: { id: string; votes: number }[];
+  /** Papeletas contadas y presentes en el momento del cierre. */
+  ballotCount: number;
+  presentCount: number;
+  /** Desempate resuelto al abrir sin votación: quedaban tantos elegibles como plazas (o menos). */
+  resolvedWithoutVote?: boolean;
+}
+
+/** Formato anterior a la Fase 4 (nombres en lugar de ids). Solo se lee; `normalizeElection` lo convierte. */
+export interface LegacyElectionResultSnapshot {
+  electedNames: string[];
+  tiedNames: string[];
+  tiebreakerPositions: number;
+  tiedVoteCount: number;
+  tally: { name: string; votes: number }[];
+  ballotCount: number;
+  presentCount: number;
+  resolvedWithoutVote?: boolean;
+}
+
 /** Recuento por apariciones en papeletas (misma regla que la UI histórica). */
 export function tallyElectionVotes(
   candidatesForResults: string[],
@@ -79,8 +110,12 @@ export function computeTiebreakFromSorted(
   };
 }
 
-export function electedSummaryText(electedEntries: RankedEntry[]): string {
-  return electedEntries.map(([name, count]) => `${name} (${getVoteText(count)})`).join(', ');
+/** Texto "Nombre (n votos), ..."; `nameOf` convierte ids de miembro en nombres para mostrar. */
+export function electedSummaryText(
+  electedEntries: RankedEntry[],
+  nameOf: (id: string) => string = (id) => id
+): string {
+  return electedEntries.map(([id, count]) => `${nameOf(id)} (${getVoteText(count)})`).join(', ');
 }
 
 export function tiebreakerElectionName(parentElectionName: string): string {

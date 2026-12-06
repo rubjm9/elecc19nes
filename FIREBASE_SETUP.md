@@ -47,61 +47,11 @@ const firebaseConfig = {
 2. Reemplaza el objeto `firebaseConfig` con tu configuración real
 3. Guarda el archivo
 
-### 6. Configurar reglas de Firestore (Opcional)
+### 6. Reglas de Firestore
 
-Para desarrollo, puedes usar estas reglas básicas:
-
-```javascript
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    // Permitir lectura y escritura a todos los documentos (SOLO PARA DESARROLLO)
-    match /{document=**} {
-      allow read, write: if true;
-    }
-  }
-}
-```
-
-⚠️ **IMPORTANTE**: Para producción, debes configurar reglas de seguridad más estrictas.
-
-### 7. Reglas de producción recomendadas
-
-```javascript
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    // Admins - solo lectura (la escritura se hace desde el código de la app)
-    match /admins/{adminId} {
-      allow read: if true;
-      allow write: if false; // Controlado por la aplicación
-    }
-    
-    // Sesiones - lectura pública, escritura controlada
-    match /sessions/{sessionId} {
-      allow read: if true;
-      allow write: if false; // Controlado por la aplicación
-    }
-    
-    // Miembros - lectura pública, escritura controlada
-    match /members/{memberId} {
-      allow read: if true;
-      allow write: if false; // Controlado por la aplicación
-    }
-    
-    // Elecciones - lectura pública, escritura controlada
-    match /elections/{electionId} {
-      allow read: if true;
-      allow write: if false; // Controlado por la aplicación
-    }
-    
-    // Votos - lectura y escritura controlada
-    match /votes/{voteId} {
-      allow read, write: if true; // Los votos pueden ser modificados
-    }
-  }
-}
-```
+Las reglas de seguridad están versionadas en [`firestore.rules`](firestore.rules) y se despliegan con
+`firebase deploy --only firestore:rules` (junto con las Cloud Functions, ver [`MIGRATION.md`](MIGRATION.md)).
+No uses reglas abiertas (`if true`) ni siquiera en desarrollo: usa el emulador (`firebase emulators:start`).
 
 ## 🚀 Verificar la configuración
 
