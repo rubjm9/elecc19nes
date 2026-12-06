@@ -4,14 +4,19 @@ import {
   addDoc, 
   updateDoc, 
   deleteDoc,
+  getDoc,
   getDocs, 
   query,
   where,
   onSnapshot,
   writeBatch,
+  runTransaction,
   Timestamp,
-  waitForPendingWrites,
 } from 'firebase/firestore';
+import type { DocumentData, DocumentReference } from 'firebase/firestore';
+import type { ElectionResultSnapshot } from '../utils/electionResults';
+import { buildElectionResultSnapshot } from '../utils/sessionElectedExclusions';
+import type { ElectionForExclusion, SessionVotesMap } from '../utils/sessionElectedExclusions';
 import { db } from './config';
 import bcrypt from 'bcryptjs';
 
@@ -43,6 +48,12 @@ export interface FirestoreElection {
   positionsToElect: number;
   status: 'Abierta' | 'Cerrada' | 'Prevista';
   candidates?: string[];
+  /** Solo en desempates: elección de la que son una ronda. */
+  parentElectionId?: string;
+  /** Censo elegible fijado al abrir la elección. */
+  eligibleNames?: string[];
+  /** Resultado fijado al cerrar la elección. */
+  result?: ElectionResultSnapshot;
   sessionId: string;
   createdAt?: Timestamp;
 }
@@ -70,7 +81,27 @@ export const VOTE_CONFIRM_TIMEOUT_ERROR = 'VOTE_CONFIRM_TIMEOUT';
 /** Falta sessionId en el payload del voto. */
 export const VOTE_MISSING_SESSION_ERROR = 'MISSING_SESSION_ID';
 
+/** La elección no existe o no está Abierta en el momento de registrar el voto. */
+export const VOTE_ELECTION_CLOSED_ERROR = 'ELECTION_NOT_OPEN';
+
+/** La elección no existe. */
+export const ELECTION_NOT_FOUND_ERROR = 'ELECTION_NOT_FOUND';
+/** Transición de estado no válida (p. ej. cerrar una elección que no está Abierta). */
+export const ELECTION_INVALID_TRANSITION_ERROR = 'ELECTION_INVALID_TRANSITION';
+
 const VOTE_SERVER_CONFIRM_MS = 25_000;
+
+/** ID determinista: un único documento por (elección, votante); hace idempotentes los reintentos. */
+export const getVoteDocId = (electionId: string, voterKey: string) => `${electionId}_${voterKey}`;
+
+/** Ordena por createdAt ascendente para que, ante duplicados heredados, prevalezca el voto más reciente. */
+const sortVoteDocsByCreatedAt = <T extends { data: () => DocumentData | undefined }>(docs: T[]): T[] => {
+  const ms = (d: T) => {
+    const c = d.data()?.createdAt as Timestamp | undefined;
+    return c && typeof c.toMillis === 'function' ? c.toMillis() : 0;
+  };
+  return [...docs].sort((a, b) => ms(a) - ms(b));
+};
 
 // Servicios de Firestore
 export class FirestoreService {
@@ -364,6 +395,84 @@ export class FirestoreService {
     }
   }
 
+  /**
+   * Abre una elección fijando el censo elegible (Presentes con isEligible) en ese instante.
+   * Idempotente si ya está Abierta; solo se abre desde Prevista.
+   */
+  static async openElection(sessionId: string, electionId: string) {
+    const members = await this.getMembersBySession(sessionId);
+    const eligibleNames = members.filter((m) => m.status === 'Presente' && m.isEligible).map((m) => m.name);
+    const electionRef = doc(db, 'elections', electionId);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(electionRef);
+      if (!snap.exists()) throw new Error(ELECTION_NOT_FOUND_ERROR);
+      const election = snap.data() as FirestoreElection;
+      if (election.status === 'Abierta') return;
+      if (election.status !== 'Prevista') throw new Error(ELECTION_INVALID_TRANSITION_ERROR);
+      tx.update(electionRef, { status: 'Abierta', eligibleNames });
+    });
+  }
+
+  /**
+   * Cierra una elección y fija su resultado. Los votos de esta elección se releen dentro de la
+   * transacción (los votos escriben leyendo la elección, así que no pueden colarse tras el cierre).
+   * Idempotente si ya está Cerrada; solo se cierra desde Abierta.
+   */
+  static async closeElection(sessionId: string, electionId: string) {
+    const [sessionSnap, electionsSnap, membersSnap, votesSnap] = await Promise.all([
+      getDoc(doc(db, 'sessions', sessionId)),
+      getDocs(query(collection(db, 'elections'), where('sessionId', '==', sessionId))),
+      getDocs(query(collection(db, 'members'), where('sessionId', '==', sessionId))),
+      getDocs(query(collection(db, 'votes'), where('sessionId', '==', sessionId))),
+    ]);
+    const members = membersSnap.docs.map((d) => d.data() as FirestoreMember);
+    const electionOrder = (sessionSnap.data()?.electionOrder as string[] | undefined) ?? null;
+    const elections: { [id: string]: ElectionForExclusion } = {};
+    electionsSnap.forEach((d) => {
+      elections[d.id] = { ...(d.data() as FirestoreElection), id: d.id } as ElectionForExclusion;
+    });
+
+    // Votos del resto de elecciones (para las exclusiones de elecciones antiguas sin resultado fijado).
+    const otherVotes: SessionVotesMap = {};
+    sortVoteDocsByCreatedAt(votesSnap.docs).forEach((d) => {
+      const v = d.data() as FirestoreVote;
+      if (v.electionId === electionId) return;
+      (otherVotes[v.voterKey] ??= {})[v.electionId] = v.selections;
+    });
+
+    // Documentos de voto de esta elección: los encontrados por consulta + los ids deterministas de cada miembro.
+    const voteRefs = new Map<string, DocumentReference>();
+    votesSnap.docs.filter((d) => d.data().electionId === electionId).forEach((d) => voteRefs.set(d.id, d.ref));
+    members.forEach((m) => {
+      const id = getVoteDocId(electionId, m.key);
+      if (!voteRefs.has(id)) voteRefs.set(id, doc(db, 'votes', id));
+    });
+
+    const electionRef = doc(db, 'elections', electionId);
+    await runTransaction(db, async (tx) => {
+      const electionSnap = await tx.get(electionRef);
+      if (!electionSnap.exists()) throw new Error(ELECTION_NOT_FOUND_ERROR);
+      const current = { ...(electionSnap.data() as FirestoreElection), id: electionId } as ElectionForExclusion;
+      if (current.status === 'Cerrada') return;
+      if (current.status !== 'Abierta') throw new Error(ELECTION_INVALID_TRANSITION_ERROR);
+
+      const freshVoteSnaps = await Promise.all([...voteRefs.values()].map((ref) => tx.get(ref)));
+      const votes: SessionVotesMap = { ...otherVotes };
+      sortVoteDocsByCreatedAt(freshVoteSnaps.filter((v) => v.exists())).forEach((v) => {
+        const data = v.data() as FirestoreVote;
+        votes[data.voterKey] = { ...(votes[data.voterKey] ?? {}), [electionId]: data.selections };
+      });
+
+      const result = buildElectionResultSnapshot(
+        { elections: { ...elections, [electionId]: current }, members, electionOrder },
+        electionId,
+        votes
+      );
+      if (!result) throw new Error(ELECTION_NOT_FOUND_ERROR);
+      tx.update(electionRef, { status: 'Cerrada', result });
+    });
+  }
+
   static async deleteElection(electionId: string) {
     try {
       const votesQ = query(collection(db, 'votes'), where('electionId', '==', electionId));
@@ -386,44 +495,49 @@ export class FirestoreService {
         throw new Error(VOTE_MISSING_SESSION_ERROR);
       }
 
-      // Primero, verificar si ya existe un voto para esta combinación
-      const q = query(
-        collection(db, 'votes'), 
-        where('voterKey', '==', vote.voterKey),
-        where('electionId', '==', vote.electionId)
+      const voteId = getVoteDocId(vote.electionId, vote.voterKey);
+      const voteRef = doc(db, 'votes', voteId);
+      const electionRef = doc(db, 'elections', vote.electionId);
+
+      // Documentos heredados (id aleatorio) del mismo votante y elección: se eliminan al escribir el definitivo.
+      const legacySnap = await getDocs(
+        query(
+          collection(db, 'votes'),
+          where('voterKey', '==', vote.voterKey),
+          where('electionId', '==', vote.electionId)
+        )
       );
-      
-      const existingVotes = await getDocs(q);
-      
-      if (!existingVotes.empty) {
-        // Actualizar voto existente (incluye sessionId por si un documento antiguo quedó mal etiquetado)
-        const existingVoteDoc = existingVotes.docs[0];
-        await updateDoc(existingVoteDoc.ref, {
-          selections: vote.selections,
+      const legacyRefs = legacySnap.docs.filter((d) => d.id !== voteId).map((d) => d.ref);
+
+      // La transacción solo confirma con el servidor; si la elección se cierra entre medias, falla.
+      const transaction = runTransaction(db, async (tx) => {
+        const electionSnap = await tx.get(electionRef);
+        const election = electionSnap.exists() ? (electionSnap.data() as FirestoreElection) : null;
+        if (!election || election.status !== 'Abierta' || election.sessionId !== vote.sessionId) {
+          throw new Error(VOTE_ELECTION_CLOSED_ERROR);
+        }
+        legacyRefs.forEach((ref) => tx.delete(ref));
+        tx.set(voteRef, {
+          voterKey: vote.voterKey,
+          electionId: vote.electionId,
           sessionId: vote.sessionId,
-          createdAt: Timestamp.now()
+          selections: vote.selections,
+          createdAt: Timestamp.now(),
         });
+      });
+
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
         await Promise.race([
-          waitForPendingWrites(db),
+          transaction,
           new Promise<never>((_, reject) => {
-            setTimeout(() => reject(new Error(VOTE_CONFIRM_TIMEOUT_ERROR)), VOTE_SERVER_CONFIRM_MS);
+            timer = setTimeout(() => reject(new Error(VOTE_CONFIRM_TIMEOUT_ERROR)), VOTE_SERVER_CONFIRM_MS);
           }),
         ]);
-        return existingVoteDoc.id;
-      } else {
-        // Crear nuevo voto
-        const docRef = await addDoc(collection(db, 'votes'), {
-          ...vote,
-          createdAt: Timestamp.now()
-        });
-        await Promise.race([
-          waitForPendingWrites(db),
-          new Promise<never>((_, reject) => {
-            setTimeout(() => reject(new Error(VOTE_CONFIRM_TIMEOUT_ERROR)), VOTE_SERVER_CONFIRM_MS);
-          }),
-        ]);
-        return docRef.id;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
+      return voteId;
     } catch (error) {
       console.error('Error casting vote:', error);
       throw error;
@@ -436,7 +550,7 @@ export class FirestoreService {
       const querySnapshot = await getDocs(q);
       const votes: { [voterKey: string]: { [electionId: string]: string[] } } = {};
       
-      querySnapshot.forEach((doc) => {
+      sortVoteDocsByCreatedAt(querySnapshot.docs).forEach((doc) => {
         const vote = doc.data() as FirestoreVote;
         if (!votes[vote.voterKey]) {
           votes[vote.voterKey] = {};
@@ -461,7 +575,7 @@ export class FirestoreService {
       const querySnapshot = await getDocs(q);
       const votes: { [electionId: string]: string[] } = {};
       
-      querySnapshot.forEach((docSnap) => {
+      sortVoteDocsByCreatedAt(querySnapshot.docs).forEach((docSnap) => {
         const vote = docSnap.data() as FirestoreVote;
         votes[vote.electionId] = vote.selections;
       });
@@ -478,7 +592,7 @@ export class FirestoreService {
       const querySnapshot = await getDocs(collection(db, 'votes'));
       const votes: { [voterKey: string]: { [electionId: string]: string[] } } = {};
       
-      querySnapshot.forEach((doc) => {
+      sortVoteDocsByCreatedAt(querySnapshot.docs).forEach((doc) => {
         const vote = doc.data() as FirestoreVote;
         if (!votes[vote.voterKey]) {
           votes[vote.voterKey] = {};
@@ -611,7 +725,7 @@ export class FirestoreService {
     const q = query(collection(db, 'votes'), where('sessionId', '==', sessionId));
     return onSnapshot(q, (snapshot) => {
       const votes: { [voterKey: string]: { [electionId: string]: string[] } } = {};
-      snapshot.forEach((doc) => {
+      sortVoteDocsByCreatedAt(snapshot.docs).forEach((doc) => {
         const vote = doc.data() as FirestoreVote;
         if (!votes[vote.voterKey]) {
           votes[vote.voterKey] = {};
@@ -629,7 +743,7 @@ export class FirestoreService {
     const q = query(collection(db, 'votes'), where('electionId', '==', electionId));
     return onSnapshot(q, (snapshot) => {
       const votes: { [voterKey: string]: string[] } = {};
-      snapshot.forEach((doc) => {
+      sortVoteDocsByCreatedAt(snapshot.docs).forEach((doc) => {
         const vote = doc.data() as FirestoreVote;
         votes[vote.voterKey] = vote.selections;
       });

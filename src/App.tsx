@@ -3,6 +3,8 @@ import {
   FirestoreService,
   VOTE_CONFIRM_TIMEOUT_ERROR,
   VOTE_MISSING_SESSION_ERROR,
+  VOTE_ELECTION_CLOSED_ERROR,
+  ELECTION_INVALID_TRANSITION_ERROR,
 } from './firebase/firestoreService';
 import { useRealtimeVotes, useRealtimeSession, useRealtimeSessions } from './hooks/useRealtimeData';
 import { ERROR_MESSAGES } from './constants';
@@ -12,13 +14,11 @@ import {
   getVoteText,
   getBallotBaseMembers,
   getExcludedNamesForElection,
-  getCandidateNamesForElectionTally,
-  getElectionVoteArrays,
+  getElectionOutcome,
+  findTiebreakerElection,
   voteSelectionsConflictWithPriorSessionElected,
 } from './utils';
 import {
-  tallyElectionVotes,
-  computeTiebreakFromSorted,
   electedSummaryText,
   tiebreakerElectionName,
 } from './utils/electionResults';
@@ -97,7 +97,7 @@ interface SessionManagementProps {
   onUnaccredit: (sessionId: string, memberId: string) => void;
   onToggleEligibility: (sessionId: string, memberId: string) => void;
   onChangeElectionStatus: (sessionId: string, electionId: string, status: Election['status']) => void;
-  onAddElection: (sessionId: string, electionData: Omit<Election, 'id'>) => void;
+  onAddElection: (sessionId: string, electionData: Omit<Election, 'id'>) => void | Promise<void>;
   onAddMembers: (sessionId: string, membersList: string) => void;
   onBack: () => void;
   onViewResults: (electionId: string) => void;
@@ -114,7 +114,7 @@ interface BallotPageProps {
   votes: Database['votes'];
   voterKey: string;
   previousVotes: string[];
-  onVote: (key: string, sessionId: string, electionId: string, selections: string[]) => void;
+  onVote: (key: string, sessionId: string, electionId: string, selections: string[]) => void | Promise<void>;
   onBack: () => void;
 }
 
@@ -128,7 +128,7 @@ interface ResultsPageProps {
   election: Election;
   votes: Database['votes'];
   onBack: () => void;
-  onAddElection?: (sessionId: string, electionData: Omit<Election, 'id'>) => void;
+  onAddElection?: (sessionId: string, electionData: Omit<Election, 'id'>) => void | Promise<void>;
   voterView?: boolean;
 }
 
@@ -153,6 +153,12 @@ const initialDb: Database = {
   votes: {}
 };
 
+const sameOrder = (a?: string[] | null, b?: string[] | null) => {
+  const x = a ?? [];
+  const y = b ?? [];
+  return x.length === y.length && x.every((id, i) => id === y[i]);
+};
+
 // --- Componente Principal: App ---
 export default function App() {
   const [db, setDb] = useState<Database>(initialDb);
@@ -169,7 +175,7 @@ export default function App() {
   const [initializing, setInitializing] = useState<boolean>(true);
 
   // Datos en tiempo real de la sesión actual (para sync con db y que acreditar/ballot/results funcionen entre ventanas)
-  const { session: realtimeSessionData, members: realtimeMembers, elections: realtimeElections } = useRealtimeSession(currentSessionId);
+  const { session: realtimeSessionData, members: realtimeMembers, elections: realtimeElections, membersReady: realtimeMembersReady, electionsReady: realtimeElectionsReady } = useRealtimeSession(currentSessionId);
   const { sessions: realtimeSessions } = useRealtimeSessions();
 
   // Fusionar lista de sesiones en tiempo real en db (para que nuevas sesiones aparezcan sin refrescar)
@@ -180,7 +186,7 @@ export default function App() {
       const nextSessions: { [key: string]: Session } = { ...prev.sessions };
       Object.entries(realtimeSessions).forEach(([sid, fs]) => {
         const existing = prev.sessions[sid];
-        if (!existing || existing.name !== fs.name || existing.createdBy !== fs.createdBy) {
+        if (!existing || existing.name !== fs.name || existing.createdBy !== fs.createdBy || !sameOrder(existing.electionOrder, fs.electionOrder)) {
           nextSessions[sid] = {
             ...fs,
             id: sid,
@@ -199,16 +205,20 @@ export default function App() {
   // Fusionar sesión en tiempo real en db para currentSessionId (solo esa sesión)
   useEffect(() => {
     if (!currentSessionId) return;
-    const hasRealtime = realtimeSessionData || realtimeMembers.length > 0 || Object.keys(realtimeElections).length > 0;
+    const hasRealtime = realtimeSessionData || realtimeMembersReady || realtimeElectionsReady;
     if (!hasRealtime) return;
     setDb((prev) => {
       const existing = prev.sessions[currentSessionId];
-      const hasRealtimeMembers = realtimeMembers.length > 0;
-      const hasRealtimeElections = Object.keys(realtimeElections).length > 0;
-      const nextMembers = hasRealtimeMembers ? realtimeMembers : (existing?.members ?? []);
-      const nextElections = hasRealtimeElections ? realtimeElections : (existing?.elections ?? {});
+      // Una vez llegado el primer snapshot, el resultado en tiempo real manda aunque esté vacío.
+      const nextMembers = realtimeMembersReady ? realtimeMembers : (existing?.members ?? []);
+      const nextElections = realtimeElectionsReady ? realtimeElections : (existing?.elections ?? {});
       const base = existing ?? { id: currentSessionId, name: '', createdBy: '', members: [], elections: {} };
-      if (base.members === nextMembers && base.elections === nextElections) return prev;
+      const nextOrder = realtimeSessionData ? realtimeSessionData.electionOrder : base.electionOrder;
+      if (
+        base.members === nextMembers &&
+        base.elections === nextElections &&
+        sameOrder(base.electionOrder, nextOrder)
+      ) return prev;
       return {
         ...prev,
         sessions: {
@@ -216,6 +226,7 @@ export default function App() {
           [currentSessionId]: {
             ...base,
             ...(realtimeSessionData || {}),
+            electionOrder: nextOrder,
             id: currentSessionId,
             members: nextMembers,
             elections: nextElections
@@ -223,7 +234,7 @@ export default function App() {
         }
       };
     });
-  }, [currentSessionId, realtimeSessionData, realtimeMembers, realtimeElections]);
+  }, [currentSessionId, realtimeSessionData, realtimeMembers, realtimeElections, realtimeMembersReady, realtimeElectionsReady]);
 
   // Inicialización
   useEffect(() => {
@@ -616,20 +627,24 @@ export default function App() {
     try {
       setLoading(true);
       
-      // Actualizar en Firestore
-      await FirestoreService.updateElection(electionId, { status });
-      
-      // Actualizar estado local
-      setDb((prev: Database) => { 
-        const newDb = JSON.parse(JSON.stringify(prev)); 
-        newDb.sessions[sessionId].elections[electionId].status = status; 
-        return newDb; 
-      });
-      
+      // Abrir fija el censo y cerrar fija el resultado, ambos en transacción.
+      if (status === 'Abierta') {
+        await FirestoreService.openElection(sessionId, electionId);
+      } else if (status === 'Cerrada') {
+        await FirestoreService.closeElection(sessionId, electionId);
+      } else {
+        await FirestoreService.updateElection(electionId, { status });
+      }
+      // El estado local (censo / resultado incluidos) lo trae la suscripción en tiempo real.
       console.log('Estado de elección actualizado:', status);
     } catch (error) {
       console.error('Error updating election status:', error);
-      setError('Error al actualizar el estado de la elección');
+      const msg = error instanceof Error ? error.message : '';
+      setError(
+        msg === ELECTION_INVALID_TRANSITION_ERROR
+          ? 'La elección ya no está en un estado que permita este cambio. Se ha actualizado la vista.'
+          : 'Error al actualizar el estado de la elección'
+      );
     } finally {
       setLoading(false);
     }
@@ -744,6 +759,10 @@ export default function App() {
         return;
       }
       const session = db.sessions[sessionId];
+      if (session?.elections?.[electionId]?.status !== 'Abierta') {
+        setError(ERROR_MESSAGES.VOTE_ELECTION_NOT_OPEN);
+        return;
+      }
       if (
         session &&
         voteSelectionsConflictWithPriorSessionElected(
@@ -784,6 +803,8 @@ export default function App() {
       const msg = error instanceof Error ? error.message : '';
       if (msg === VOTE_CONFIRM_TIMEOUT_ERROR) {
         setError('No se ha podido confirmar con el servidor; comprueba la conexión e inténtalo de nuevo.');
+      } else if (msg === VOTE_ELECTION_CLOSED_ERROR) {
+        setError(ERROR_MESSAGES.VOTE_ELECTION_NOT_OPEN);
       } else if (msg === VOTE_MISSING_SESSION_ERROR) {
         setError('Error al asociar el voto a la sesión. Vuelve a iniciar sesión e inténtalo de nuevo.');
       } else {
@@ -1118,10 +1139,10 @@ function AdminDashboard({ user, db, onManageSession, onCreateSession, onManageAd
     </> );
 }
 
-function SessionManagement({ session: initialSession, votes: initialVotes, onAccredit, onUnaccredit, onToggleEligibility: _onToggleEligibility, onChangeElectionStatus, onAddElection, onAddMembers, onBack, onViewResults: _onViewResults, onReorderElections, isXlsxLoaded, user, onDeleteMember, onDeleteElection }: SessionManagementProps) {
+function SessionManagement({ session: initialSession, votes: _initialVotes, onAccredit, onUnaccredit, onToggleEligibility: _onToggleEligibility, onChangeElectionStatus, onAddElection, onAddMembers, onBack, onViewResults: _onViewResults, onReorderElections, isXlsxLoaded, user, onDeleteMember, onDeleteElection }: SessionManagementProps) {
     // Usar suscripciones en tiempo real
-    const { session: realtimeSession, members, elections, loading: _sessionLoading } = useRealtimeSession(initialSession?.id || null);
-    const { votes: realtimeVotes, loading: _votesLoading } = useRealtimeVotes(initialSession?.id || null);
+    const { session: realtimeSession, members, elections, loading: sessionLoading, membersReady, electionsReady } = useRealtimeSession(initialSession?.id || null);
+    const { votes: realtimeVotes, loading: votesLoading } = useRealtimeVotes(initialSession?.id || null);
 
     // Combinar datos de tiempo real con la sesión inicial
     const session: Session = useMemo(() => {
@@ -1130,15 +1151,16 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
         const baseSession = realtimeSession || initialSession;
         return {
             ...baseSession,
-            members: members.length > 0 ? members : (initialSession?.members || []),
-            elections: Object.keys(elections).length > 0 ? elections : (initialSession?.elections || {})
+            // Mientras carga se usa la sesión inicial; después manda el tiempo real, aunque esté vacío.
+            members: membersReady ? members : (initialSession?.members || []),
+            elections: electionsReady ? elections : (initialSession?.elections || {})
         };
-    }, [realtimeSession, initialSession, members, elections]);
+    }, [realtimeSession, initialSession, members, elections, membersReady, electionsReady]);
 
-    // Usar votos en tiempo real si están disponibles
-    const votes = useMemo(() => {
-        return Object.keys(realtimeVotes).length > 0 ? realtimeVotes : initialVotes;
-    }, [realtimeVotes, initialVotes]);
+    // Solo votos en tiempo real: nunca un snapshot inicial obsoleto.
+    const votes = realtimeVotes;
+    const dataReady = !sessionLoading && !votesLoading;
+    const tiebreakInFlightRef = useRef<boolean>(false);
 
     const [activeTab, setActiveTab] = useState<string>('acreditacion');
     const [filter, setFilter] = useState<string>('');
@@ -1231,20 +1253,21 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
     const selectedElectionId = electionDetail?.election?.id ?? null;
     const votesForDetailElection = detailElection?.id ? Object.values(votes).map((v: { [electionId: string]: string[] }) => v[detailElection.id!]).filter(Boolean).length : 0;
     const resultsData = useMemo(() => {
-        if (!electionDetail || electionDetail.view !== 'results' || !session || !detailElection) return null;
+        if (!electionDetail || electionDetail.view !== 'results' || !session || !detailElection || !dataReady) return null;
         const election = detailElection;
-        const electionVotes = getElectionVoteArrays(election.id, votes, session.members);
-        const papeletasEmitidas = electionVotes.length;
-        const totalPapeletas = session.members.filter((m: Member) => m.status === 'Presente').length;
-        const candidatesForResults = getCandidateNamesForElectionTally(election, session.members);
-        const { sortedResults, maxVotes } = tallyElectionVotes(candidatesForResults, electionVotes);
-        const { electedEntries, tiedCandidates, tiebreakerPositions, tiedVoteCount } = computeTiebreakFromSorted(
+        const {
+          papeletasEmitidas,
+          totalPapeletas,
           sortedResults,
-          election.positionsToElect
-        );
+          maxVotes,
+          electedEntries,
+          tiedCandidates,
+          tiebreakerPositions,
+          tiedVoteCount,
+        } = getElectionOutcome(election, session.members, votes);
         const electedText = electedSummaryText(electedEntries);
         const tiebreakerElection = session.elections
-          ? Object.values(session.elections).find((e: Election) => e.name === tiebreakerElectionName(election.name))
+          ? findTiebreakerElection(election, Object.values(session.elections))
           : undefined;
         return {
           papeletasEmitidas,
@@ -1259,22 +1282,30 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
           tiebreakerElection,
           positionsToElect: election.positionsToElect,
         };
-    }, [electionDetail, session, votes, detailElection]);
+    }, [electionDetail, session, votes, detailElection, dataReady]);
 
-    const createPanelTiebreaker = useCallback(() => {
-        if (!resultsData || !onAddElection || !session.id || !detailElection) return;
+    const createPanelTiebreaker = useCallback(async () => {
+        if (!dataReady || !resultsData || !onAddElection || !session.id || !detailElection) return;
+        if (detailElection.status !== 'Cerrada') return;
         if (resultsData.tiedCandidates.length === 0) return;
+        if (tiebreakInFlightRef.current) return;
+        tiebreakInFlightRef.current = true;
         const desc = `Votación de desempate para ${resultsData.tiebreakerPositions} puesto(s). Candidatos: ${resultsData.tiedCandidates.join(', ')}.`;
-        onAddElection(session.id, {
-          name: tiebreakerElectionName(detailElection.name),
-          description: desc,
-          positionsToElect: resultsData.tiebreakerPositions,
-          status: 'Prevista',
-          candidates: resultsData.tiedCandidates,
-          sessionId: session.id,
-        });
-        closeDetailPanel();
-    }, [resultsData, onAddElection, session.id, detailElection, closeDetailPanel]);
+        try {
+          await onAddElection(session.id, {
+            name: tiebreakerElectionName(detailElection.name),
+            description: desc,
+            positionsToElect: resultsData.tiebreakerPositions,
+            status: 'Prevista',
+            candidates: resultsData.tiedCandidates,
+            parentElectionId: detailElection.id,
+            sessionId: session.id,
+          });
+          closeDetailPanel();
+        } finally {
+          tiebreakInFlightRef.current = false;
+        }
+    }, [dataReady, resultsData, onAddElection, session.id, detailElection, closeDetailPanel]);
 
     return ( <>
         <Modal isOpen={isCloseModalOpen} onClose={() => setCloseModalOpen(false)} title="Confirmar cierre">
@@ -1340,6 +1371,9 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
                     </div>
                   </>
                 )}
+                {electionDetail.view === 'results' && detailElection && !resultsData && (
+                  <p className="text-sm text-slate-500 py-4 text-center">Cargando resultados...</p>
+                )}
                 {electionDetail.view === 'results' && detailElection && resultsData && (
                   <>
                     <h3 className="text-lg font-semibold text-slate-700 border-b border-slate-200 pb-2 mb-4">Resultados: {detailElection.name}</h3>
@@ -1361,7 +1395,7 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
                         </>
                       ) : null}
                     </div>
-                    {resultsData.tiedCandidates.length > 0 && !resultsData.tiebreakerElection && (
+                    {resultsData.tiedCandidates.length > 0 && !resultsData.tiebreakerElection && detailElection.status === 'Cerrada' && (
                       <div className="my-4">
                         <button type="button" onClick={createPanelTiebreaker} className="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold py-2 rounded-lg">Crear votación de desempate</button>
                       </div>
@@ -1497,7 +1531,7 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
                             </>
                           ) : null}
                         </div>
-                        {resultsData.tiedCandidates.length > 0 && !resultsData.tiebreakerElection && (
+                        {resultsData.tiedCandidates.length > 0 && !resultsData.tiebreakerElection && detailElection.status === 'Cerrada' && (
                           <div className="my-4">
                             <button type="button" onClick={createPanelTiebreaker} className="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold py-2 rounded-lg">Crear votación de desempate</button>
                           </div>
@@ -1525,6 +1559,9 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
 function BallotPage({ session, election, votes, voterKey, previousVotes, onVote, onBack }: BallotPageProps) {
     const [selections, setSelections] = useState<string[]>(previousVotes);
     const [error, setError] = useState<string>('');
+    const [submitting, setSubmitting] = useState<boolean>(false);
+    const submittingRef = useRef<boolean>(false);
+    const isOpen = election.status === 'Abierta';
     useEffect(() => { if (selections.length === 0) setSelections(Array(election.positionsToElect).fill('')); }, [election.positionsToElect, selections.length]);
 
     const excluded = useMemo(() => {
@@ -1542,18 +1579,16 @@ function BallotPage({ session, election, votes, voterKey, previousVotes, onVote,
         [baseMembers, excluded]
     );
 
-    useEffect(() => {
-        if (!session.id || !election.id) return;
-        // #region agent log
-        fetch('http://127.0.0.1:7762/ingest/79eb99af-09cb-4da2-85b2-df73f449f503',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'7f1785'},body:JSON.stringify({sessionId:'7f1785',runId:'run1',hypothesisId:'H3',location:'src/App.tsx:BallotPage:candidates',message:'Ballot candidate filtering snapshot',data:{sessionId:session.id,electionId:election.id,electionName:election.name,positionsToElect:election.positionsToElect,electionCandidates:Array.isArray(election.candidates)?election.candidates:[],baseMembers:baseMembers.map((m: Member)=>m.name),excluded:[...excluded],finalCandidates:candidates.map((m: Member)=>m.name)},timestamp:Date.now()})}).catch(()=>{});
-        // #endregion
-    }, [session.id, election.id, election.name, election.positionsToElect, election.candidates, baseMembers, excluded, candidates]);
-
     const cannotCompleteBallot = candidates.length < election.positionsToElect;
 
-    const handleSubmit = (e: React.FormEvent) => {
+    const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (submittingRef.current) return;
         setError('');
+        if (!isOpen) {
+            setError(ERROR_MESSAGES.VOTE_ELECTION_NOT_OPEN);
+            return;
+        }
         if (cannotCompleteBallot) {
             setError('No hay suficientes candidatos elegibles para completar esta votación.');
             return;
@@ -1571,13 +1606,19 @@ function BallotPage({ session, election, votes, voterKey, previousVotes, onVote,
             election.id &&
             voteSelectionsConflictWithPriorSessionElected(session, election.id, votes, selections)
         ) {
-            // #region agent log
-            fetch('http://127.0.0.1:7762/ingest/79eb99af-09cb-4da2-85b2-df73f449f503',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'7f1785'},body:JSON.stringify({sessionId:'7f1785',runId:'run1',hypothesisId:'H4',location:'src/App.tsx:BallotPage:handleSubmit',message:'Vote blocked by prior elected exclusion rule',data:{sessionId:session.id??null,electionId:election.id,selections},timestamp:Date.now()})}).catch(()=>{});
-            // #endregion
             setError(ERROR_MESSAGES.VOTE_PRIOR_SESSION_ELECTED_CONFLICT);
             return;
         }
-        if (session.id && election.id) onVote(voterKey, session.id, election.id, selections);
+        if (session.id && election.id) {
+            submittingRef.current = true;
+            setSubmitting(true);
+            try {
+                await onVote(voterKey, session.id, election.id, selections);
+            } finally {
+                submittingRef.current = false;
+                setSubmitting(false);
+            }
+        }
     };
 
     return (
@@ -1585,6 +1626,12 @@ function BallotPage({ session, election, votes, voterKey, previousVotes, onVote,
             <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver a la sesión</NavigationButton>
             <h2 className="text-2xl font-bold mb-2 text-cyan-700">{election.name}</h2>
             <p className="text-slate-500 mb-4 italic">{election.description}</p>
+            {!isOpen && (
+                <div role="alert" className="bg-red-50 border-l-4 border-red-500 text-red-900 p-4 mb-6 rounded-r-lg">
+                    <p className="font-bold">Esta votación no está abierta</p>
+                    <p className="text-sm mt-1">Ya no es posible emitir ni modificar el voto.</p>
+                </div>
+            )}
             {cannotCompleteBallot && (
                 <div role="alert" className="bg-orange-50 border-l-4 border-orange-500 text-orange-900 p-4 mb-6 rounded-r-lg">
                     <p className="font-bold">No se puede completar la papeleta</p>
@@ -1609,7 +1656,7 @@ function BallotPage({ session, election, votes, voterKey, previousVotes, onVote,
                                 newS[index] = e.target.value;
                                 setSelections(newS);
                             }}
-                            disabled={cannotCompleteBallot}
+                            disabled={cannotCompleteBallot || !isOpen || submitting}
                             className="w-full bg-slate-50 border border-slate-200 rounded-lg p-3 disabled:opacity-50"
                         >
                             <option value="" disabled>Selecciona una persona...</option>
@@ -1626,10 +1673,10 @@ function BallotPage({ session, election, votes, voterKey, previousVotes, onVote,
                 )}
                 <button
                     type="submit"
-                    disabled={cannotCompleteBallot}
+                    disabled={cannotCompleteBallot || !isOpen || submitting}
                     className="mt-4 bg-gradient-to-r from-cyan-500 to-cyan-600 hover:from-cyan-600 hover:to-cyan-700 text-white font-bold py-3 rounded-lg shadow-md disabled:opacity-50 disabled:pointer-events-none"
                 >
-                    {previousVotes.length > 0 ? 'Modificar papeleta' : 'Emitir mi voto'}
+                    {submitting ? 'Enviando...' : previousVotes.length > 0 ? 'Modificar papeleta' : 'Emitir mi voto'}
                 </button>
             </form>
         </div>
@@ -1652,35 +1699,33 @@ function VoteSuccessPage({ onBackToSession, onExit }: VoteSuccessPageProps) {
   ); 
 }
 
-function ResultsPage({ session, election, votes: initialVotes, onBack, onAddElection, voterView }: ResultsPageProps) {
+function ResultsPage({ session, election, votes: _initialVotes, onBack, onAddElection, voterView }: ResultsPageProps) {
     // Miembros en tiempo real para recuento correcto entre ventanas
-    const { members: realtimeMembers } = useRealtimeSession(session.id || null);
+    const { members: realtimeMembers, membersReady, loading: sessionLoading } = useRealtimeSession(session.id || null);
     const { votes: realtimeVotes, loading: votesLoading } = useRealtimeVotes(session.id || null, election.id || null);
 
-    const sessionMembers = realtimeMembers.length > 0 ? realtimeMembers : session.members;
-    // Usar solo votos en tiempo real de esta elección para no mezclar con otras
-    const votes = useMemo(() => {
-        if (session.id && election.id) return realtimeVotes;
-        return initialVotes;
-    }, [session.id, election.id, realtimeVotes, initialVotes]);
+    const sessionMembers = membersReady ? realtimeMembers : session.members;
+    // Solo votos en tiempo real de esta elección (sin snapshots iniciales obsoletos)
+    const votes = realtimeVotes;
+    const canCreateTiebreaker = election.status === 'Cerrada' && !votesLoading && !sessionLoading;
 
-    const electionVotes = getElectionVoteArrays(election.id, votes, sessionMembers);
-    const papeletasEmitidas = electionVotes.length;
-    const totalPapeletas = sessionMembers.filter((m: Member) => m.status === 'Presente').length;
-
-    const candidatesForResults = getCandidateNamesForElectionTally(election, sessionMembers);
-    const { sortedResults, maxVotes } = tallyElectionVotes(candidatesForResults, electionVotes);
-    const { electedEntries, tiedCandidates, tiebreakerPositions, tiedVoteCount } = computeTiebreakFromSorted(
+    const {
+      papeletasEmitidas,
+      totalPapeletas,
       sortedResults,
-      election.positionsToElect
-    );
+      maxVotes,
+      electedEntries,
+      tiedCandidates,
+      tiebreakerPositions,
+      tiedVoteCount,
+    } = getElectionOutcome(election, sessionMembers, votes);
     const electedText = electedSummaryText(electedEntries);
     const tiebreakerElection = session.elections
-      ? Object.values(session.elections).find((e: Election) => e.name === tiebreakerElectionName(election.name))
+      ? findTiebreakerElection(election, Object.values(session.elections))
       : undefined;
 
     const createTiebreaker = () => {
-        if (!onAddElection || tiedCandidates.length === 0) return;
+        if (!onAddElection || tiedCandidates.length === 0 || !canCreateTiebreaker) return;
         const desc = `Votación de desempate para ${tiebreakerPositions} puesto(s). Candidatos: ${tiedCandidates.join(', ')}.`;
         const tiebreakerElectionData = {
           name: tiebreakerElectionName(election.name),
@@ -1688,6 +1733,7 @@ function ResultsPage({ session, election, votes: initialVotes, onBack, onAddElec
           positionsToElect: tiebreakerPositions,
           status: 'Prevista' as const,
           candidates: tiedCandidates,
+          parentElectionId: election.id,
           sessionId: session.id!,
         };
         if (session.id) onAddElection(session.id, tiebreakerElectionData);
@@ -1724,7 +1770,7 @@ function ResultsPage({ session, election, votes: initialVotes, onBack, onAddElec
         );
     }
 
-    return ( <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full"> <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver a gestión</NavigationButton> <h2 className="text-2xl font-bold text-cyan-700 mb-2">Resultados: {election.name}</h2> {votesLoading && <div className="text-center py-4"><div className="animate-spin rounded-full h-6 w-6 border-b-2 border-cyan-500 mx-auto mb-2"></div><p className="text-sm text-slate-500">Actualizando resultados...</p></div>} <div className="flex gap-4 text-center border-b border-slate-200 pb-4 mb-4"> <div className="flex-1"> <div className="text-2xl font-bold text-slate-700">{papeletasEmitidas}<span className="text-lg text-slate-400">/{totalPapeletas}</span></div> <div className="text-sm text-slate-500">Papeletas emitidas</div> </div> </div> {tiedCandidates.length > 0 && onAddElection && !tiebreakerElection && <div className="my-4"><button onClick={createTiebreaker} className="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold py-2 rounded-lg">Crear votación de desempate</button></div>} <div className="space-y-3"> {sortedResults.map(([name, count], index) => ( <div key={name} className="bg-slate-50 p-3 rounded-lg border border-slate-200"> <div className="flex justify-between items-center text-slate-800"><span className="font-semibold">{index + 1}. {name}</span><span className="font-bold text-cyan-600">{getVoteText(count)}</span></div> <div className="w-full bg-slate-200 rounded-full h-2.5 mt-2"><div className="bg-cyan-500 h-2.5 rounded-full transition-[width] duration-300 ease-out motion-reduce:duration-0" style={{ width: maxVotes > 0 ? `${(count / maxVotes) * 100}%` : '0%' }}></div></div> </div> ))} </div> </div> );
+    return ( <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full"> <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver a gestión</NavigationButton> <h2 className="text-2xl font-bold text-cyan-700 mb-2">Resultados: {election.name}</h2> {votesLoading && <div className="text-center py-4"><div className="animate-spin rounded-full h-6 w-6 border-b-2 border-cyan-500 mx-auto mb-2"></div><p className="text-sm text-slate-500">Actualizando resultados...</p></div>} <div className="flex gap-4 text-center border-b border-slate-200 pb-4 mb-4"> <div className="flex-1"> <div className="text-2xl font-bold text-slate-700">{papeletasEmitidas}<span className="text-lg text-slate-400">/{totalPapeletas}</span></div> <div className="text-sm text-slate-500">Papeletas emitidas</div> </div> </div> {tiedCandidates.length > 0 && onAddElection && !tiebreakerElection && canCreateTiebreaker && <div className="my-4"><button onClick={createTiebreaker} className="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold py-2 rounded-lg">Crear votación de desempate</button></div>} <div className="space-y-3"> {sortedResults.map(([name, count], index) => ( <div key={name} className="bg-slate-50 p-3 rounded-lg border border-slate-200"> <div className="flex justify-between items-center text-slate-800"><span className="font-semibold">{index + 1}. {name}</span><span className="font-bold text-cyan-600">{getVoteText(count)}</span></div> <div className="w-full bg-slate-200 rounded-full h-2.5 mt-2"><div className="bg-cyan-500 h-2.5 rounded-full transition-[width] duration-300 ease-out motion-reduce:duration-0" style={{ width: maxVotes > 0 ? `${(count / maxVotes) * 100}%` : '0%' }}></div></div> </div> ))} </div> </div> );
 }
 
 function SuperAdminPanel({ admins, onAddAdmin, onDeleteAdmin, onBack }: SuperAdminPanelProps) {

@@ -30,42 +30,49 @@ export const useRealtimeSessions = () => {
   return { sessions, loading, error };
 };
 
-// Hook para escuchar cambios en una sesión específica (incluyendo miembros y elecciones)
+// Hook para escuchar cambios en una sesión específica (incluyendo miembros y elecciones).
+// `membersReady` / `electionsReady` indican que ya llegó el primer snapshot de esa colección,
+// para distinguir "aún cargando" de "realmente vacío".
 export const useRealtimeSession = (sessionId: string | null) => {
   const [session, setSession] = useState<FirestoreSession | null>(null);
   const [members, setMembers] = useState<FirestoreMember[]>([]);
   const [elections, setElections] = useState<{ [key: string]: FirestoreElection }>({});
-  const [loading, setLoading] = useState(true);
+  const [sessionReady, setSessionReady] = useState(false);
+  const [membersReady, setMembersReady] = useState(false);
+  const [electionsReady, setElectionsReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    setSessionReady(false);
+    setMembersReady(false);
+    setElectionsReady(false);
     if (!sessionId) {
       setSession(null);
       setMembers([]);
       setElections({});
-      setLoading(false);
       return;
     }
 
-    setLoading(true);
     const unsubscribes: Unsubscribe[] = [];
 
     // Suscribirse a la sesión
     const unsubscribeSession = FirestoreService.subscribeToSession(sessionId, (updatedSession) => {
       setSession(updatedSession);
+      setSessionReady(true);
     });
     unsubscribes.push(unsubscribeSession);
 
     // Suscribirse a los miembros
     const unsubscribeMembers = FirestoreService.subscribeToMembers(sessionId, (updatedMembers) => {
       setMembers(updatedMembers);
+      setMembersReady(true);
     });
     unsubscribes.push(unsubscribeMembers);
 
     // Suscribirse a las elecciones
     const unsubscribeElections = FirestoreService.subscribeToElections(sessionId, (updatedElections) => {
       setElections(updatedElections);
-      setLoading(false);
+      setElectionsReady(true);
       setError(null);
     });
     unsubscribes.push(unsubscribeElections);
@@ -75,7 +82,8 @@ export const useRealtimeSession = (sessionId: string | null) => {
     };
   }, [sessionId]);
 
-  return { session, members, elections, loading, error };
+  const loading = !!sessionId && !(sessionReady && membersReady && electionsReady);
+  return { session, members, elections, loading, membersReady, electionsReady, error };
 };
 
 // Hook para escuchar cambios en votos

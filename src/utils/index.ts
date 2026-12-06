@@ -105,7 +105,12 @@ export {
   getElectionVoteArrays,
   getElectedNamesForClosedElection,
   getExcludedNamesForElection,
+  findParentElection,
+  findTiebreakerElection,
+  findRootElection,
+  buildElectionResultSnapshot,
+  getElectionOutcome,
   voteSelectionsConflictWithExcluded,
   voteSelectionsConflictWithPriorSessionElected,
 } from './sessionElectedExclusions';
-export type { MemberForElectionTally, ElectionForExclusion, SessionVotesMap } from './sessionElectedExclusions';
+export type { MemberForElectionTally, ElectionForExclusion, SessionVotesMap, ElectionOutcome } from './sessionElectedExclusions';

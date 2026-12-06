@@ -14,6 +14,23 @@ export interface TiebreakComputation {
   tiedVoteCount: number;
 }
 
+/**
+ * Resultado fijado al cerrar una elección (se guarda en Firestore).
+ * Sin arrays anidados: Firestore no los admite.
+ */
+export interface ElectionResultSnapshot {
+  /** Elegidos sin ambigüedad (ganadores claros). */
+  electedNames: string[];
+  /** Empatados en el corte; si no está vacío hay que resolver con una ronda de desempate. */
+  tiedNames: string[];
+  tiebreakerPositions: number;
+  tiedVoteCount: number;
+  tally: { name: string; votes: number }[];
+  /** Papeletas contadas y presentes en el momento del cierre. */
+  ballotCount: number;
+  presentCount: number;
+}
+
 /** Recuento por apariciones en papeletas (misma regla que la UI histórica). */
 export function tallyElectionVotes(
   candidatesForResults: string[],

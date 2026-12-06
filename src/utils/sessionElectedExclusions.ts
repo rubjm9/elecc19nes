@@ -4,6 +4,7 @@ import {
   computeTiebreakFromSorted,
   tiebreakerElectionName,
 } from './electionResults';
+import type { ElectionResultSnapshot, RankedEntry } from './electionResults';
 
 /** Miembro mínimo para recuento y papeleta. */
 export interface MemberForElectionTally {
@@ -20,20 +21,31 @@ export interface ElectionForExclusion {
   status: 'Abierta' | 'Cerrada' | 'Prevista';
   candidates?: string[];
   positionsToElect: number;
+  /** Elección de la que este desempate es una ronda (enlace estable; los antiguos se enlazan por nombre). */
+  parentElectionId?: string;
+  /** Censo elegible fijado al abrir la elección. */
+  eligibleNames?: string[];
+  /** Resultado fijado al cerrar la elección. */
+  result?: ElectionResultSnapshot;
+  createdAt?: { toMillis?: () => number };
 }
 
 export type SessionVotesMap = { [voterKey: string]: { [electionId: string]: string[] } };
 
 /**
  * Nombres candidatos para recuento / exclusiones, alineado con la papeleta:
- * lista explícita o miembros Presente con isEligible.
+ * lista explícita (desempate), censo fijado al abrir, o (elecciones antiguas)
+ * miembros Presente con isEligible en este momento.
  */
 export function getCandidateNamesForElectionTally(
-  election: Pick<ElectionForExclusion, 'candidates'>,
+  election: Pick<ElectionForExclusion, 'candidates' | 'eligibleNames'>,
   members: MemberForElectionTally[]
 ): string[] {
   if (election.candidates && election.candidates.length > 0) {
     return [...election.candidates];
+  }
+  if (Array.isArray(election.eligibleNames)) {
+    return [...election.eligibleNames];
   }
   return members
     .filter((m) => m.status === 'Presente' && m.isEligible)
@@ -43,12 +55,59 @@ export function getCandidateNamesForElectionTally(
 /** Misma base de miembros que la papeleta (sin filtrar por ya elegidos). */
 export function getBallotBaseMembers<T extends MemberForElectionTally>(
   members: T[],
-  election: Pick<ElectionForExclusion, 'candidates'>
+  election: Pick<ElectionForExclusion, 'candidates' | 'eligibleNames'>
 ): T[] {
   if (election.candidates && election.candidates.length > 0) {
     return members.filter((m) => election.candidates!.includes(m.name));
   }
+  if (Array.isArray(election.eligibleNames)) {
+    return members.filter((m) => election.eligibleNames!.includes(m.name));
+  }
   return members.filter((m) => m.status === 'Presente' && m.isEligible);
+}
+
+/** Elección padre de un desempate: por parentElectionId o, en los antiguos, por el nombre "Desempate: X". */
+export function findParentElection(
+  election: ElectionForExclusion,
+  allElections: ElectionForExclusion[]
+): ElectionForExclusion | undefined {
+  if (election.parentElectionId) {
+    return allElections.find((e) => e.id === election.parentElectionId);
+  }
+  const prefix = tiebreakerElectionName('');
+  if (election.name.startsWith(prefix)) {
+    const parentName = election.name.slice(prefix.length);
+    return allElections.find((e) => e.name === parentName && e.id !== election.id);
+  }
+  return undefined;
+}
+
+/** Ronda de desempate de una elección: por parentElectionId o, en las antiguas, por nombre. */
+export function findTiebreakerElection(
+  parent: ElectionForExclusion,
+  allElections: ElectionForExclusion[]
+): ElectionForExclusion | undefined {
+  if (parent.id) {
+    const linked = allElections.find((e) => e.parentElectionId === parent.id);
+    if (linked) return linked;
+  }
+  const legacyName = tiebreakerElectionName(parent.name);
+  return allElections.find((e) => !e.parentElectionId && e.name === legacyName && e.id !== parent.id);
+}
+
+/** Elección original de la que cuelga una cadena de desempates (ella misma si no es un desempate). */
+export function findRootElection(
+  election: ElectionForExclusion,
+  allElections: ElectionForExclusion[]
+): ElectionForExclusion {
+  let current = election;
+  const seen = new Set<string | undefined>([current.id]);
+  for (;;) {
+    const parent = findParentElection(current, allElections);
+    if (!parent || seen.has(parent.id)) return current;
+    seen.add(parent.id);
+    current = parent;
+  }
 }
 
 /** Papeletas de una elección emitidas por claves de miembros de la sesión. */
@@ -68,30 +127,38 @@ export function getElectionVoteArrays(
 /**
  * Nombres elegidos en una elección ya cerrada (incluye desempate cerrado si aplica).
  * Si hay empate sin desempate cerrado, solo cuenta ganadores claros del padre.
+ * Usa el resultado fijado al cierre; solo las elecciones antiguas sin `result` se recalculan.
  */
 export function getElectedNamesForClosedElection(
   election: ElectionForExclusion,
   votes: SessionVotesMap,
   sessionMembers: MemberForElectionTally[],
-  allElections: ElectionForExclusion[]
+  allElections: ElectionForExclusion[],
+  depth = 0
 ): string[] {
-  if (election.status !== 'Cerrada' || !election.id) return [];
+  if (election.status !== 'Cerrada' || !election.id || depth > 10) return [];
 
-  const candidateNames = getCandidateNamesForElectionTally(election, sessionMembers);
-  const electionVotes = getElectionVoteArrays(election.id, votes, sessionMembers);
-  const { sortedResults } = tallyElectionVotes(candidateNames, electionVotes);
-  const { electedEntries, tiedCandidates } = computeTiebreakFromSorted(
-    sortedResults,
-    election.positionsToElect
-  );
+  let names: string[];
+  let hasTie: boolean;
+  if (election.result) {
+    names = [...election.result.electedNames];
+    hasTie = election.result.tiedNames.length > 0;
+  } else {
+    const candidateNames = getCandidateNamesForElectionTally(election, sessionMembers);
+    const electionVotes = getElectionVoteArrays(election.id, votes, sessionMembers);
+    const { sortedResults } = tallyElectionVotes(candidateNames, electionVotes);
+    const { electedEntries, tiedCandidates } = computeTiebreakFromSorted(
+      sortedResults,
+      election.positionsToElect
+    );
+    names = electedEntries.map(([n]) => n);
+    hasTie = tiedCandidates.length > 0;
+  }
 
-  const names = electedEntries.map(([n]) => n);
-
-  if (tiedCandidates.length > 0) {
-    const tbName = tiebreakerElectionName(election.name);
-    const tb = allElections.find((e) => e.name === tbName);
+  if (hasTie) {
+    const tb = findTiebreakerElection(election, allElections);
     if (tb && tb.status === 'Cerrada') {
-      names.push(...getElectedNamesForClosedElection(tb, votes, sessionMembers, allElections));
+      names.push(...getElectedNamesForClosedElection(tb, votes, sessionMembers, allElections, depth + 1));
     }
   }
 
@@ -101,6 +168,7 @@ export function getElectedNamesForClosedElection(
 /**
  * Nombres ya elegidos en elecciones anteriores (orden session) y cerradas,
  * respecto a la elección actual (no incluye la propia elección).
+ * Una ronda de desempate se ubica en la posición de su elección original, no al final de la lista.
  */
 export function getExcludedNamesForElection(
   session: {
@@ -114,25 +182,114 @@ export function getExcludedNamesForElection(
 ): Set<string> {
   const ordered = getElectionsOrdered(session.elections, session.electionOrder);
   const allElections = Object.values(session.elections);
-  const idx = ordered.findIndex((e) => e.id === currentElectionId);
+  const current = session.elections[currentElectionId] ?? ordered.find((e) => e.id === currentElectionId);
+  const anchor = current ? findRootElection(current, allElections) : undefined;
+  const idx = ordered.findIndex((e) => e.id === (anchor?.id ?? currentElectionId));
   const excluded = new Set<string>();
-  // #region agent log
-  fetch('http://127.0.0.1:7762/ingest/79eb99af-09cb-4da2-85b2-df73f449f503',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'7f1785'},body:JSON.stringify({sessionId:'7f1785',runId:'run1',hypothesisId:'H1',location:'src/utils/sessionElectedExclusions.ts:getExcludedNamesForElection:init',message:'Computed election order and index',data:{currentElectionId,idx,electionOrder:session.electionOrder??null,ordered:ordered.map((e)=>({id:e.id,name:e.name,status:e.status,positionsToElect:e.positionsToElect,candidatesCount:Array.isArray(e.candidates)?e.candidates.length:null}))},timestamp:Date.now()})}).catch(()=>{});
-  // #endregion
   if (idx <= 0) return excluded;
 
   for (let i = 0; i < idx; i++) {
     const el = ordered[i];
+    // Los desempates se cuentan a través de su elección padre.
+    if (findParentElection(el, allElections)) continue;
     if (el.status === 'Cerrada') {
       for (const n of getElectedNamesForClosedElection(el, votes, session.members, allElections)) {
         excluded.add(n);
       }
     }
   }
-  // #region agent log
-  fetch('http://127.0.0.1:7762/ingest/79eb99af-09cb-4da2-85b2-df73f449f503',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'7f1785'},body:JSON.stringify({sessionId:'7f1785',runId:'run1',hypothesisId:'H2',location:'src/utils/sessionElectedExclusions.ts:getExcludedNamesForElection:result',message:'Final excluded names set',data:{currentElectionId,excluded:[...excluded]},timestamp:Date.now()})}).catch(()=>{});
-  // #endregion
   return excluded;
+}
+
+/**
+ * Resultado a fijar al cerrar una elección: recuento sobre el censo de la papeleta
+ * (sin quienes ya estaban elegidos), ganadores claros y empatados en el corte.
+ */
+export function buildElectionResultSnapshot(
+  session: {
+    elections: { [id: string]: ElectionForExclusion };
+    members: MemberForElectionTally[];
+    electionOrder?: string[] | null;
+  },
+  electionId: string,
+  votes: SessionVotesMap
+): ElectionResultSnapshot | null {
+  const election = session.elections[electionId];
+  if (!election) return null;
+  const excluded = getExcludedNamesForElection(session, electionId, votes);
+  const candidateNames = getCandidateNamesForElectionTally(election, session.members).filter(
+    (n) => !excluded.has(n)
+  );
+  const electionVotes = getElectionVoteArrays(electionId, votes, session.members);
+  const { sortedResults } = tallyElectionVotes(candidateNames, electionVotes);
+  const { electedEntries, tiedCandidates, tiebreakerPositions, tiedVoteCount } = computeTiebreakFromSorted(
+    sortedResults,
+    election.positionsToElect
+  );
+  return {
+    electedNames: electedEntries.map(([n]) => n),
+    tiedNames: tiedCandidates,
+    tiebreakerPositions,
+    tiedVoteCount,
+    tally: sortedResults.map(([name, count]) => ({ name, votes: count })),
+    ballotCount: electionVotes.length,
+    presentCount: session.members.filter((m) => m.status === 'Presente').length,
+  };
+}
+
+export interface ElectionOutcome {
+  sortedResults: RankedEntry[];
+  maxVotes: number;
+  electedEntries: RankedEntry[];
+  tiedCandidates: string[];
+  tiebreakerPositions: number;
+  tiedVoteCount: number;
+  papeletasEmitidas: number;
+  totalPapeletas: number;
+  /** true si procede del resultado fijado al cierre (no cambia aunque cambien los miembros). */
+  fromSnapshot: boolean;
+}
+
+/** Resultado para mostrar: el fijado al cierre si existe; si no, el recuento en vivo. */
+export function getElectionOutcome(
+  election: ElectionForExclusion,
+  members: MemberForElectionTally[],
+  votes: SessionVotesMap
+): ElectionOutcome {
+  if (election.status === 'Cerrada' && election.result) {
+    const r = election.result;
+    const sortedResults: RankedEntry[] = r.tally.map((t) => [t.name, t.votes]);
+    const counts = new Map(sortedResults);
+    return {
+      sortedResults,
+      maxVotes: sortedResults.length > 0 ? sortedResults[0][1] : 0,
+      electedEntries: r.electedNames.map((n) => [n, counts.get(n) ?? 0] as RankedEntry),
+      tiedCandidates: [...r.tiedNames],
+      tiebreakerPositions: r.tiebreakerPositions,
+      tiedVoteCount: r.tiedVoteCount,
+      papeletasEmitidas: r.ballotCount,
+      totalPapeletas: r.presentCount,
+      fromSnapshot: true,
+    };
+  }
+  const electionVotes = getElectionVoteArrays(election.id, votes, members);
+  const candidateNames = getCandidateNamesForElectionTally(election, members);
+  const { sortedResults, maxVotes } = tallyElectionVotes(candidateNames, electionVotes);
+  const { electedEntries, tiedCandidates, tiebreakerPositions, tiedVoteCount } = computeTiebreakFromSorted(
+    sortedResults,
+    election.positionsToElect
+  );
+  return {
+    sortedResults,
+    maxVotes,
+    electedEntries,
+    tiedCandidates,
+    tiebreakerPositions,
+    tiedVoteCount,
+    papeletasEmitidas: electionVotes.length,
+    totalPapeletas: members.filter((m) => m.status === 'Presente').length,
+    fromSnapshot: false,
+  };
 }
 
 export function voteSelectionsConflictWithExcluded(

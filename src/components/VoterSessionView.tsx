@@ -16,7 +16,7 @@ export const VoterSessionView: React.FC<VoterSessionViewProps> = ({
   const sessionId = initialSession?.id || null;
   
   // Usar useRealtimeSession para obtener la sesión completa en tiempo real (incluye miembros y elecciones)
-  const { session: realtimeSession, members, elections: realtimeElections, loading: sessionLoading } = useRealtimeSession(sessionId);
+  const { session: realtimeSession, members, elections: realtimeElections, loading: sessionLoading, membersReady } = useRealtimeSession(sessionId);
   const { votes: _allRealtimeVotes } = useRealtimeVotes(sessionId);
 
   // Combinar sesión en tiempo real con la inicial
@@ -26,7 +26,7 @@ export const VoterSessionView: React.FC<VoterSessionViewProps> = ({
     if (realtimeSession && !sessionLoading) {
       return {
         ...realtimeSession,
-        members: members.length > 0 ? members : (initialSession?.members || []),
+        members: membersReady ? members : (initialSession?.members || []),
         // SIEMPRE usar elecciones en tiempo real una vez que la suscripción está activa
         // Incluso si están vacías, para que se actualicen cuando haya cambios
         elections: realtimeElections
@@ -35,7 +35,7 @@ export const VoterSessionView: React.FC<VoterSessionViewProps> = ({
     // Si no, usar la sesión inicial mientras carga
     if (!initialSession) return null as any;
     return initialSession;
-  }, [realtimeSession, initialSession, members, realtimeElections, sessionLoading]);
+  }, [realtimeSession, initialSession, members, realtimeElections, sessionLoading, membersReady]);
 
   // Obtener elecciones de la sesión combinada
   // Una vez que la suscripción está activa, usar siempre las elecciones en tiempo real
