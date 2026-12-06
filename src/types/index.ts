@@ -1,7 +1,8 @@
-import type { FirestoreAdmin, FirestoreMember, FirestoreElection, FirestoreSession, FirestoreVote } from '../firebase/firestoreService';
+import type { FirestoreMember, FirestoreElection, FirestoreSession, FirestoreVote } from '../firebase/firestoreService';
+import type { AdminIdentity } from '../firebase/auth';
+import type { AdminSummary } from '../firebase/functions';
 
 // Tipos de la aplicación
-export interface Admin extends FirestoreAdmin {}
 export interface Member extends FirestoreMember {}
 export interface Election extends FirestoreElection {}
 export interface Session extends FirestoreSession {
@@ -12,18 +13,13 @@ export interface Vote extends FirestoreVote {}
 
 // Base de datos
 export interface Database {
-  admins: { [key: string]: Admin };
+  admins: AdminSummary[];
   sessions: { [key: string]: Session };
   votes: { [voterKey: string]: { [electionId: string]: string[] } };
 }
 
 // Usuario autenticado
-export interface User {
-  username: string;
-  name: string;
-  pass: string;
-  role: 'manager' | 'superadmin';
-}
+export type User = AdminIdentity;
 
 // Props de componentes
 export interface ModalProps {
@@ -41,7 +37,7 @@ export interface HomePageProps {
 }
 
 export interface AdminLoginProps {
-  onLogin: (username: string, password: string) => void;
+  onLogin: (email: string, password: string) => void;
   onBack: () => void;
   error: string;
   loading?: boolean;
@@ -104,7 +100,9 @@ export interface ResultsPageProps {
 
 export interface SuperAdminPanelProps {
   admins: Database['admins'];
-  onAddAdmin: (username: string, password: string, name: string) => void;
-  onDeleteAdmin: (adminId: string, adminName: string) => void;
+  currentUid: string;
+  loading: boolean;
+  onAddAdmin: (email: string, password: string, name: string) => Promise<boolean>;
+  onDeleteAdmin: (uid: string, adminName: string) => void;
   onBack: () => void;
 }

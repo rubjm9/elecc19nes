@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   computeEligibleNamesAtOpen,
+  planElectionOpen,
   getAllowedCandidateNames,
   validateBallot,
   planElectionClose,
@@ -220,5 +221,55 @@ describe('utilidades', () => {
   it('sessionNeedsLiveVotes solo si hay elecciones cerradas antiguas sin resultado fijado', () => {
     expect(sessionNeedsLiveVotes({ members: [], elections: { A: el('A', 'X', { status: 'Cerrada', result: res({}) }) } })).toBe(false);
     expect(sessionNeedsLiveVotes({ members: [], elections: { A: el('A', 'X', { status: 'Cerrada' }) } })).toBe(true);
+  });
+});
+
+describe('desempates: los empatados deben seguir Presentes al abrir', () => {
+  const tied = (members: MemberForElectionTally[], positions = 1): SessionView => ({
+    members,
+    elections: {
+      A: el('A', 'Junta', { status: 'Cerrada', positionsToElect: positions + 1, result: res({ electedNames: ['X'], tiedNames: ['P', 'Q', 'R'], tiebreakerPositions: positions }) }),
+      TB: el('TB', 'Desempate: Junta', { parentElectionId: 'A', round: 1, candidates: ['P', 'Q', 'R'], positionsToElect: positions }),
+    },
+  });
+
+  it('retira del censo a los empatados que ya no están presentes', () => {
+    const s = tied([m('X'), m('P'), m('Q', { status: 'Invitado' }), m('R')]);
+    expect(computeEligibleNamesAtOpen(s, 'TB', {})).toEqual(['P', 'R']);
+    expect(planElectionOpen(s, 'TB', {})).toEqual({ kind: 'open', eligibleNames: ['P', 'R'] });
+  });
+
+  it('no exige isEligible a los empatados (ya compitieron), solo presencia', () => {
+    const s = tied([m('X'), m('P', { isEligible: false }), m('Q'), m('R')]);
+    expect(computeEligibleNamesAtOpen(s, 'TB', {})).toEqual(['P', 'Q', 'R']);
+  });
+
+  it('si quedan tantos elegibles como plazas, se resuelve sin votación', () => {
+    const s = tied([m('X'), m('P'), m('Q', { status: 'Invitado' }), m('R', { status: 'Invitado' })]);
+    const plan = planElectionOpen(s, 'TB', {})!;
+    expect(plan.kind).toBe('resolved');
+    if (plan.kind !== 'resolved') return;
+    expect(plan.result.electedNames).toEqual(['P']);
+    expect(plan.result.resolvedWithoutVote).toBe(true);
+    expect(plan.result.tiedNames).toEqual([]);
+  });
+
+  it('combina presencia y exclusión por elegidos en otra elección', () => {
+    const s = tied([m('X'), m('P'), m('Q'), m('R', { status: 'Invitado' })]);
+    s.elections.B = el('B', 'Secretaría', { status: 'Cerrada', result: res({ electedNames: ['Q'] }) });
+    const plan = planElectionOpen(s, 'TB', {})!;
+    expect(plan).toMatchObject({ kind: 'resolved', eligibleNames: ['P'] });
+  });
+
+  it('si no queda nadie, la plaza queda vacante (sin elegidos)', () => {
+    const s = tied([m('X'), m('P', { status: 'Invitado' }), m('Q', { status: 'Invitado' }), m('R', { status: 'Invitado' })]);
+    const plan = planElectionOpen(s, 'TB', {})!;
+    expect(plan.kind).toBe('resolved');
+    if (plan.kind === 'resolved') expect(plan.result.electedNames).toEqual([]);
+  });
+
+  it('una elección ordinaria con pocos elegibles se abre igualmente (no es desempate)', () => {
+    const s: SessionView = { members: [m('P')], elections: { A: el('A', 'Presidencia', { positionsToElect: 1 }) } };
+    expect(planElectionOpen(s, 'A', {})).toEqual({ kind: 'open', eligibleNames: ['P'] });
   });
 });

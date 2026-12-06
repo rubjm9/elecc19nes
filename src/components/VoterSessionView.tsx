@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import type { VoterSessionViewProps } from '../types';
-import { useRealtimeSession, useRealtimeVotes } from '../hooks/useRealtimeData';
+import { useRealtimeSession } from '../hooks/useRealtimeData';
 import { getElectionsOrdered } from '../utils';
 import { NavigationButton } from './ui';
 import type { Session, Election } from '../types';
@@ -16,8 +16,8 @@ export const VoterSessionView: React.FC<VoterSessionViewProps> = ({
   const sessionId = initialSession?.id || null;
   
   // Usar useRealtimeSession para obtener la sesión completa en tiempo real (incluye miembros y elecciones)
-  const { session: realtimeSession, members, elections: realtimeElections, loading: sessionLoading, membersReady } = useRealtimeSession(sessionId);
-  const { votes: _allRealtimeVotes } = useRealtimeVotes(sessionId);
+  // Los votantes no pueden leer el censo (reglas de Firestore): solo sesión y elecciones.
+  const { session: realtimeSession, members, elections: realtimeElections, loading: sessionLoading, membersReady } = useRealtimeSession(sessionId, { members: false });
 
   // Combinar sesión en tiempo real con la inicial
   const session: Session = useMemo(() => {

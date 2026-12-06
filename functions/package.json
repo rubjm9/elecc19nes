@@ -8,7 +8,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && esbuild src/index.ts --bundle --platform=node --target=node20 --outfile=lib/index.js --format=cjs --external:firebase-admin --external:firebase-functions",
     "typecheck": "tsc -p tsconfig.json",
-    "test:emulator": "npm run build && firebase emulators:exec --only functions,firestore --project demo-elecc19nes \"node --test test/\""
+    "test:emulator": "npm run build && firebase emulators:exec --only auth,functions,firestore --project demo-elecc19nes \"node --test test/\""
   },
   "dependencies": {
     "firebase-admin": "^13.4.0",

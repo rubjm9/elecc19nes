@@ -1,0 +1,107 @@
+rules_version = '2';
+
+// Reglas de seguridad de elecc19nes.
+//
+// Identidades (custom claims de Firebase Auth):
+//   - role 'admin' | 'superadmin': administradores (email/contraseña). Los asigna
+//     functions/scripts/create-admin.mjs o el callable createAdmin.
+//   - role 'voter' + sessionId + memberId + voterKey: votante anónimo que canjeó su clave
+//     con el callable redeemVoterKey.
+//
+// Todo lo autoritativo (votos, apertura/cierre, resultado, desempates, borrados en cascada)
+// lo escriben las Cloud Functions con el Admin SDK, que no pasa por estas reglas.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function role() {
+      return signedIn() ? request.auth.token.get('role', '') : '';
+    }
+    function isAdmin() {
+      return role() == 'admin' || role() == 'superadmin';
+    }
+    function isSuperadmin() {
+      return role() == 'superadmin';
+    }
+    function isVoterOf(sessionId) {
+      return role() == 'voter' && request.auth.token.get('sessionId', '') == sessionId;
+    }
+
+    // Campos que solo fijan las Cloud Functions (openElection / closeElection).
+    function electionServerFields() {
+      return ['status', 'result', 'eligibleNames', 'sessionId', 'parentElectionId', 'round',
+              'candidates', 'openedAt', 'closedAt'];
+    }
+
+    // --- Administradores: solo en Firebase Auth; la colección antigua queda cerrada. ---
+    match /admins/{adminId} {
+      allow read, write: if false;
+    }
+
+    // --- Contadores de intentos de redeemVoterKey (solo servidor). ---
+    match /rateLimits/{id} {
+      allow read, write: if false;
+    }
+
+    // --- Votos: los escribe solo castVote; secreto del voto frente a votantes. ---
+    match /votes/{voteId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // --- Censo: el votante solo puede leer su propio documento. ---
+    match /members/{memberId} {
+      allow read: if isAdmin()
+        || (role() == 'voter' && request.auth.token.get('memberId', '') == memberId);
+      allow create: if isAdmin()
+        && request.resource.data.sessionId is string
+        && request.resource.data.name is string
+        && request.resource.data.key is string
+        && request.resource.data.status in ['Presente', 'Invitado'];
+      allow update: if isAdmin()
+        && request.resource.data.sessionId == resource.data.sessionId
+        && request.resource.data.status in ['Presente', 'Invitado'];
+      allow delete: if isSuperadmin();
+    }
+
+    // --- Sesiones ---
+    match /sessions/{sessionId} {
+      allow get: if isAdmin() || isVoterOf(sessionId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.name is string
+        && request.resource.data.createdBy is string;
+      // El autor no se reescribe; el orden de elecciones sí lo cambia el admin al reordenar.
+      allow update: if isAdmin()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['createdBy']);
+      // Borrado en cascada solo con el callable deleteSession (superadmin).
+      allow delete: if false;
+    }
+
+    // --- Elecciones ---
+    match /elections/{electionId} {
+      // Las consultas del votante deben filtrar por su sessionId (where sessionId == ...).
+      allow read: if isAdmin() || isVoterOf(resource.data.sessionId);
+      // Se crean siempre en 'Prevista' y sin campos autoritativos. `candidates` y
+      // `parentElectionId` solo se admiten para el botón manual de desempate (elecciones antiguas).
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['name', 'description', 'positionsToElect', 'status',
+                                                 'candidates', 'parentElectionId', 'sessionId', 'createdAt'])
+        && request.resource.data.status == 'Prevista'
+        && request.resource.data.sessionId is string
+        && exists(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId));
+      // Solo campos descriptivos; estado, censo, resultado y vínculos los fija el servidor.
+      allow update: if isAdmin()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(electionServerFields());
+      // Borrado (con sus votos y desempates) solo con el callable deleteElection.
+      allow delete: if false;
+    }
+
+    // Cualquier otra colección queda cerrada.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

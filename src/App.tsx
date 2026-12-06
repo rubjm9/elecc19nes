@@ -7,9 +7,13 @@ import {
   ELECTION_INVALID_TRANSITION_ERROR,
 } from './firebase/firestoreService';
 import { useRealtimeVotes, useRealtimeSession, useRealtimeSessions } from './hooks/useRealtimeData';
+import { signInAdmin, signInVoter, signOutAll, AUTH_ERRORS } from './firebase/auth';
+import type { AdminIdentity } from './firebase/auth';
+import { callCreateAdmin, callDeleteAdmin, callListAdmins, getRejectionReason } from './firebase/functions';
+import type { AdminSummary } from './firebase/functions';
 import { ERROR_MESSAGES } from './constants';
 import {
-  generateKey,
+  normalizeVoterKey,
   getElectionsOrdered,
   getVoteText,
   getBallotBaseMembers,
@@ -26,7 +30,6 @@ import { ELECTION_REJECTIONS } from './utils/electionAuthority';
 import { VoterSessionView } from './components/VoterSessionView';
 import { ConfirmDeleteModal, Modal, NavigationButton } from './components/ui';
 import type { 
-  FirestoreAdmin, 
   FirestoreMember, 
   FirestoreElection, 
   FirestoreSession 
@@ -46,7 +49,6 @@ const DoorIcon = () => <svg xmlns="http://www.w3.org/2000/svg" width="20" height
 const ClockIcon = () => <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>;
 
 // --- Tipos TypeScript (usando tipos de Firestore) ---
-interface Admin extends FirestoreAdmin {}
 interface Member extends FirestoreMember {}
 interface Election extends FirestoreElection {}
 interface Session extends FirestoreSession {
@@ -55,17 +57,13 @@ interface Session extends FirestoreSession {
 }
 
 interface Database {
-  admins: { [key: string]: Admin };
+  admins: AdminSummary[];
   sessions: { [key: string]: Session };
   votes: { [key: string]: { [electionId: string]: string[] } };
 }
 
-interface User {
-  username: string;
-  pass: string;
-  role: 'manager' | 'superadmin';
-  name: string;
-}
+/** Administrador autenticado con Firebase Auth (rol desde custom claims). */
+type User = AdminIdentity;
 
 interface HomePageProps {
   onLogin: (key: string) => void;
@@ -75,7 +73,7 @@ interface HomePageProps {
 }
 
 interface AdminLoginProps {
-  onLogin: (username: string, password: string) => void;
+  onLogin: (email: string, password: string) => void;
   onBack: () => void;
   error: string;
   loading?: boolean;
@@ -135,8 +133,10 @@ interface ResultsPageProps {
 
 interface SuperAdminPanelProps {
   admins: Database['admins'];
-  onAddAdmin: (username: string, password: string, name: string) => void;
-  onDeleteAdmin: (adminId: string, adminName: string) => void;
+  currentUid: string;
+  loading: boolean;
+  onAddAdmin: (email: string, password: string, name: string) => Promise<boolean>;
+  onDeleteAdmin: (uid: string, adminName: string) => void;
   onBack: () => void;
 }
 
@@ -149,7 +149,7 @@ declare global {
 
 // --- Base de Datos Simulada (inicial vacía, se carga desde Firestore) ---
 const initialDb: Database = {
-  admins: {},
+  admins: [],
   sessions: {},
   votes: {}
 };
@@ -176,8 +176,9 @@ export default function App() {
   const [initializing, setInitializing] = useState<boolean>(true);
 
   // Datos en tiempo real de la sesión actual (para sync con db y que acreditar/ballot/results funcionen entre ventanas)
-  const { session: realtimeSessionData, members: realtimeMembers, elections: realtimeElections, membersReady: realtimeMembersReady, electionsReady: realtimeElectionsReady } = useRealtimeSession(currentSessionId);
-  const { sessions: realtimeSessions } = useRealtimeSessions();
+  const { session: realtimeSessionData, members: realtimeMembers, elections: realtimeElections, membersReady: realtimeMembersReady, electionsReady: realtimeElectionsReady } = useRealtimeSession(currentSessionId, { members: !!user });
+  // Solo los administradores pueden listar sesiones; los votantes leen únicamente la suya.
+  const { sessions: realtimeSessions } = useRealtimeSessions(!!user);
 
   // Fusionar lista de sesiones en tiempo real en db (para que nuevas sesiones aparezcan sin refrescar)
   useEffect(() => {
@@ -237,15 +238,12 @@ export default function App() {
     });
   }, [currentSessionId, realtimeSessionData, realtimeMembers, realtimeElections, realtimeMembersReady, realtimeElectionsReady]);
 
-  // Inicialización
+  // Inicialización: se parte siempre sin sesión de Auth (al recargar se vuelve a la portada).
   useEffect(() => {
     const initializeApp = async () => {
       try {
         setInitializing(true);
-        // Inicializar admins por defecto
-        await FirestoreService.initializeDefaultAdmins();
-        // Cargar datos iniciales
-        await loadInitialData();
+        await signOutAll();
       } catch (error) {
         console.error('Error initializing app:', error);
         setError('Error al inicializar la aplicación');
@@ -260,159 +258,114 @@ export default function App() {
   useEffect(() => { const script = document.createElement('script'); script.src = "https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"; script.async = true; script.onload = () => setIsXlsxLoaded(true); document.body.appendChild(script); return () => { document.body.removeChild(script); }; }, []);
   useEffect(() => { if (error) { const timer = setTimeout(() => setError(''), 4000); return () => clearTimeout(timer); } }, [error]);
   
-  // Cargar datos iniciales
-  const loadInitialData = async () => {
+  // Datos del panel de administración (tras iniciar sesión como admin).
+  const loadAdminData = async () => {
     try {
-      const [admins, sessions] = await Promise.all([
-        FirestoreService.getAdmins(),
-        FirestoreService.getSessions()
-      ]);
-
-      // Cargar miembros y elecciones para cada sesión
+      const sessions = await FirestoreService.getSessions();
       const sessionsWithData: { [key: string]: Session } = {};
-      
-      for (const [sessionId, session] of Object.entries(sessions)) {
-        const [members, elections] = await Promise.all([
-          FirestoreService.getMembersBySession(sessionId),
-          FirestoreService.getElectionsBySession(sessionId)
-        ]);
-
-        sessionsWithData[sessionId] = {
-          ...session,
-          members,
-          elections
-        };
-      }
-
-      // Cargar todos los votos
-      const allVotes = await FirestoreService.getAllVotes();
-
-      setDb({
-        admins,
-        sessions: sessionsWithData,
-        votes: allVotes
-      });
+      await Promise.all(
+        Object.entries(sessions).map(async ([sessionId, session]) => {
+          const [members, elections] = await Promise.all([
+            FirestoreService.getMembersBySession(sessionId),
+            FirestoreService.getElectionsBySession(sessionId)
+          ]);
+          sessionsWithData[sessionId] = { ...session, members, elections };
+        })
+      );
+      setDb((prev) => ({ ...prev, sessions: sessionsWithData }));
     } catch (error) {
-      console.error('Error loading initial data:', error);
+      console.error('Error loading admin data:', error);
       setError('Error al cargar los datos');
     }
   };
-  
-  const findMemberByKey = async (key: string): Promise<(Member & { sessionId: string }) | null> => {
-    try {
-      const member = await FirestoreService.findMemberByKey(key);
-      if (member && member.sessionId) {
-        return { ...member, sessionId: member.sessionId };
-      }
-      return null;
-    } catch (error) {
-      console.error('Error finding member by key:', error);
-      return null;
-    }
+
+  const resetClientState = () => {
+    setDb(initialDb);
+    setUser(null);
+    setVoterKey(null);
+    setCurrentSessionId(null);
+    setCurrentElectionId(null);
   };
 
-  const handleVoterLogin = async (key: string) => { 
+  const handleVoterLogin = async (rawKey: string) => {
+    const key = normalizeVoterKey(rawKey);
     try {
       setLoading(true);
-      const memberData = await findMemberByKey(key); 
-      if (memberData && memberData.status === 'Presente') { 
-        setVoterKey(memberData.key); 
-        setCurrentSessionId(memberData.sessionId); 
-        
-        // Cargar votos del votante
-        const voterVotes = await FirestoreService.getVotesByVoter(key, memberData.sessionId);
-        
-        // Asegurar que la sesión tenga los datos completos (miembros y elecciones)
-        if (memberData.sessionId && !db.sessions[memberData.sessionId]) {
-          // Si la sesión no está en db, cargarla
-          const [sessionData, members, elections] = await Promise.all([
-            FirestoreService.getSessions().then(sessions => sessions[memberData.sessionId]),
-            FirestoreService.getMembersBySession(memberData.sessionId),
-            FirestoreService.getElectionsBySession(memberData.sessionId)
-          ]);
-          
-          if (sessionData) {
-            setDb(prev => ({
-              ...prev,
-              sessions: {
-                ...prev.sessions,
-                [memberData.sessionId]: {
-                  ...sessionData,
-                  members,
-                  elections
-                }
-              },
-              votes: { ...prev.votes, [key]: voterVotes }
-            }));
-          } else {
-            setDb(prev => ({
-              ...prev,
-              votes: { ...prev.votes, [key]: voterVotes }
-            }));
-          }
-        } else if (memberData.sessionId && db.sessions[memberData.sessionId]) {
-          // Si la sesión existe pero puede no tener elecciones, asegurarse de cargarlas
-          const session = db.sessions[memberData.sessionId];
-          if (!session.elections || Object.keys(session.elections).length === 0) {
-            const elections = await FirestoreService.getElectionsBySession(memberData.sessionId);
-            setDb(prev => ({
-              ...prev,
-              sessions: {
-                ...prev.sessions,
-                [memberData.sessionId]: {
-                  ...session,
-                  elections
-                }
-              },
-              votes: { ...prev.votes, [key]: voterVotes }
-            }));
-          } else {
-            setDb(prev => ({
-              ...prev,
-              votes: { ...prev.votes, [key]: voterVotes }
-            }));
-          }
-        } else {
-          setDb(prev => ({
-            ...prev,
-            votes: { ...prev.votes, [key]: voterVotes }
-          }));
-        }
-        
-        setPage('voterSession'); 
-        setError(''); 
-      } else if (memberData) { 
-        setError('Aún no has sido acreditado. Acércate al punto de registro.'); 
-      } else { 
-        setError('Clave de acceso no válida.'); 
-      } 
+      resetClientState();
+      // Canje de la clave en el servidor: asigna los claims de votante a un usuario anónimo.
+      const res = await signInVoter(key);
+      if (!res.accredited) {
+        setError('Aún no has sido acreditado. Acércate al punto de registro.');
+        return;
+      }
+      const [sessionData, elections, voterVotes] = await Promise.all([
+        FirestoreService.getSession(res.sessionId),
+        FirestoreService.getElectionsBySession(res.sessionId),
+        FirestoreService.getMyVotes()
+      ]);
+      if (!sessionData) {
+        await signOutAll();
+        setError('La sesión ya no existe.');
+        return;
+      }
+      setDb((prev) => ({
+        ...prev,
+        sessions: {
+          ...prev.sessions,
+          // Los votantes no pueden leer el censo: la papeleta usa el censo fijado en la elección.
+          [res.sessionId]: { ...sessionData, id: res.sessionId, members: [], elections }
+        },
+        votes: { ...prev.votes, [res.voterKey]: voterVotes }
+      }));
+      setVoterKey(res.voterKey);
+      setCurrentSessionId(res.sessionId);
+      setPage('voterSession');
+      setError('');
     } catch (error) {
       console.error('Error during voter login:', error);
-      setError('Error al iniciar sesión');
+      await signOutAll().catch(() => undefined);
+      const reason = getRejectionReason(error);
+      setError(
+        reason === 'INVALID_KEY'
+          ? 'Clave de acceso no válida.'
+          : reason === 'RATE_LIMITED'
+            ? 'Demasiados intentos fallidos. Espera unos minutos y vuelve a intentarlo.'
+            : reason === 'VOTER_KEY_AMBIGUOUS'
+              ? 'Esta clave no se puede usar. Acércate al punto de registro para que te asignen otra.'
+              : 'Error al iniciar sesión'
+      );
     } finally {
       setLoading(false);
     }
   };
 
-  const handleAdminLogin = async (username: string, password: string) => { 
+  const handleAdminLogin = async (email: string, password: string) => { 
     try {
       setLoading(true);
-      const adminUser = await FirestoreService.getAdminByCredentials(username, password);
-      if (adminUser) { 
-        setUser(adminUser); 
-        setPage('adminDashboard'); 
-        setError(''); 
-      } else { 
-        setError('Usuario o contraseña incorrectos.'); 
-      } 
+      resetClientState();
+      const adminUser = await signInAdmin(email, password);
+      setUser(adminUser);
+      await loadAdminData();
+      setPage('adminDashboard');
+      setError('');
     } catch (error) {
       console.error('Error during admin login:', error);
-      setError('Error al iniciar sesión');
+      const msg = error instanceof Error ? error.message : '';
+      setError(
+        msg === AUTH_ERRORS.NOT_ADMIN
+          ? 'Esta cuenta no tiene permisos de administración.'
+          : 'Email o contraseña incorrectos.'
+      );
     } finally {
       setLoading(false);
     }
   };
-  const handleLogout = () => { setUser(null); setPage('home'); };
+  const handleLogout = () => {
+    resetClientState();
+    setPage('home');
+    signOutAll().catch((error) => console.error('Error signing out:', error));
+  };
+  const handleVoterExit = handleLogout;
   
   const createSession = async (sessionName: string, membersList: string) => {
     try {
@@ -431,7 +384,7 @@ export default function App() {
         return { 
           name, 
           email: parts.length > 1 ? parts[1] : null, 
-          key: generateKey(), 
+          key: '', 
           status: 'Invitado' as const, 
           isEligible: true 
         };
@@ -442,6 +395,10 @@ export default function App() {
       }
       
       if (memberData.length === 0) return;
+
+      // Claves únicas en toda la base de datos (no solo en la sesión).
+      const keys = await FirestoreService.allocateUniqueKeys(memberData.length);
+      memberData.forEach((m, i) => { if (m) m.key = keys[i]; });
 
       // Crear sesión en Firestore
       const sessionId = await FirestoreService.createSession({
@@ -499,10 +456,11 @@ export default function App() {
           duplicates.push(name); 
           return null; 
         }
+        existingNames.add(name.toLowerCase());
         return { 
           name, 
           email: parts.length > 1 ? parts[1] : null, 
-          key: generateKey(), 
+          key: '', 
           status: 'Invitado' as const, 
           isEligible: true,
           sessionId
@@ -518,6 +476,9 @@ export default function App() {
         setLoading(false);
         return;
       }
+
+      const keys = await FirestoreService.allocateUniqueKeys(memberDataFiltered.length);
+      memberDataFiltered.forEach((m, i) => { m.key = keys[i]; });
 
       // Guardar miembros en Firestore
       const memberIds = await FirestoreService.createMembers(memberDataFiltered);
@@ -557,7 +518,7 @@ export default function App() {
       // La credencial es permanente y se asigna al crear el miembro; solo actualizar estado (o asignar key si falta por datos antiguos)
       const updates: { status: 'Presente'; key?: string } = { status: 'Presente' };
       if (!member.key || member.key === '') {
-        updates.key = generateKey();
+        [updates.key] = await FirestoreService.allocateUniqueKeys(1);
       }
       await FirestoreService.updateMember(memberId, updates);
       
@@ -684,7 +645,7 @@ export default function App() {
       });
     } catch (error) {
       console.error('Error deleting session:', error);
-      setError('Error al eliminar la sesión');
+      setError(getRejectionReason(error) === 'NOT_SUPERADMIN' ? 'Solo un superadministrador puede eliminar sesiones.' : 'Error al eliminar la sesión');
     } finally {
       setLoading(false);
     }
@@ -715,7 +676,7 @@ export default function App() {
   const deleteElection = async (sessionId: string, electionId: string) => {
     try {
       setLoading(true);
-      await FirestoreService.deleteElection(electionId);
+      await FirestoreService.deleteElection(electionId, sessionId);
       setDb((prev: Database) => {
         const newDb = JSON.parse(JSON.stringify(prev));
         if (newDb.sessions[sessionId]?.elections) delete newDb.sessions[sessionId].elections[electionId];
@@ -785,12 +746,8 @@ export default function App() {
         return;
       }
       setLoading(true);
-      await FirestoreService.castVote({
-        voterKey: key,
-        electionId,
-        sessionId,
-        selections
-      });
+      // El servidor toma la identidad del votante de su token de Auth.
+      await FirestoreService.castVote({ electionId, selections });
 
       // Actualizar estado local solo tras confirmación en servidor (waitForPendingWrites dentro de castVote)
       setDb((prev: Database) => { 
@@ -816,7 +773,7 @@ export default function App() {
         setError(ERROR_MESSAGES.VOTE_CANDIDATE_NOT_ELIGIBLE);
       } else if (msg === ELECTION_REJECTIONS.INVALID_SELECTIONS) {
         setError(ERROR_MESSAGES.VOTE_INVALID_SELECTIONS);
-      } else if (msg === VOTE_MISSING_SESSION_ERROR) {
+      } else if (msg === VOTE_MISSING_SESSION_ERROR || getRejectionReason(error) === 'NOT_VOTER' || getRejectionReason(error) === 'UNAUTHENTICATED') {
         setError('Error al asociar el voto a la sesión. Vuelve a iniciar sesión e inténtalo de nuevo.');
       } else {
         setError('Error al emitir el voto');
@@ -825,65 +782,53 @@ export default function App() {
       setLoading(false);
     }
   };
-  const addAdmin = async (username: string, password: string, name: string) => { 
+  const loadAdmins = async () => {
+    try {
+      const res = await callListAdmins();
+      setDb((prev) => ({ ...prev, admins: res.data.admins }));
+    } catch (error) {
+      console.error('Error loading admins:', error);
+      setError('Error al cargar los administradores');
+    }
+  };
+
+  const addAdmin = async (email: string, password: string, name: string): Promise<boolean> => { 
     try {
       setLoading(true);
-      
-      if (db.admins[username]) { 
-        alert('El nombre de usuario ya existe.'); 
-        return; 
-      } 
-
-      await FirestoreService.createAdmin({
-        username,
-        pass: password,
-        role: 'manager',
-        name
-      });
-
-      // Recargar admins
-      const admins = await FirestoreService.getAdmins();
-      setDb(prev => ({ ...prev, admins }));
-      
+      await callCreateAdmin({ email: email.trim(), password, name: name.trim() });
+      await loadAdmins();
+      return true;
     } catch (error) {
       console.error('Error adding admin:', error);
-      setError('Error al crear administrador');
+      const reason = getRejectionReason(error);
+      setError(
+        reason === 'ADMIN_EXISTS'
+          ? 'Ya existe una cuenta con ese email.'
+          : reason === 'ADMIN_INVALID'
+            ? 'Email no válido o contraseña demasiado corta (mínimo 8 caracteres).'
+            : 'Error al crear administrador'
+      );
+      return false;
     } finally {
       setLoading(false);
     }
   };
 
-  const deleteAdmin = async (adminId: string, _adminName: string) => {
+  const deleteAdmin = async (uid: string, _adminName: string) => {
     try {
       setLoading(true);
-      
-      if (!db.admins[adminId]) {
-        setError('Error: No se pudo identificar el administrador');
-        return;
-      }
-      
-      const firestoreId = db.admins[adminId].id;
-      if (!firestoreId) {
-        setError('Error: No se pudo identificar el administrador en la base de datos');
-        return;
-      }
-      
-      await FirestoreService.deleteAdmin(firestoreId);
-
-      // Actualizar el estado local directamente
-      console.log('Actualizando estado local...');
-      setDb(prev => {
-        const newAdmins = { ...prev.admins };
-        delete newAdmins[adminId];
-        console.log('Estado local actualizado, admins restantes:', Object.keys(newAdmins));
-        return { ...prev, admins: newAdmins };
-      });
-      
-      alert('Administrador eliminado correctamente');
-      
+      await callDeleteAdmin({ uid });
+      setDb((prev) => ({ ...prev, admins: prev.admins.filter((a) => a.uid !== uid) }));
     } catch (error) {
       console.error('Error deleting admin:', error);
-      setError('Error al eliminar administrador');
+      const reason = getRejectionReason(error);
+      setError(
+        reason === 'CANNOT_DELETE_SELF'
+          ? 'No puedes eliminar tu propia cuenta.'
+          : reason === 'NOT_DELETABLE'
+            ? 'Solo se pueden eliminar administradores (no superadministradores).'
+            : 'Error al eliminar administrador'
+      );
     } finally {
       setLoading(false);
     }
@@ -906,16 +851,18 @@ export default function App() {
       case 'adminLogin': return <AdminLogin onLogin={handleAdminLogin} onBack={() => setPage('home')} error={error} loading={loading} />;
       case 'adminDashboard': 
         if (!user) return <HomePage onLogin={handleVoterLogin} onAdminClick={() => setPage('adminLogin')} error={error} />;
-        return <AdminDashboard user={user} db={db} onManageSession={(id: string) => { setCurrentSessionId(id); setPage('sessionManagement'); }} onCreateSession={createSession} onManageAdmins={() => setPage('superAdminPanel')} onLogout={handleLogout} onDeleteSession={user?.role === 'superadmin' ? deleteSession : undefined} />;
-      case 'superAdminPanel': return <SuperAdminPanel admins={db.admins} onAddAdmin={addAdmin} onDeleteAdmin={deleteAdmin} onBack={() => setPage('adminDashboard')} />;
+        return <AdminDashboard user={user} db={db} onManageSession={(id: string) => { setCurrentSessionId(id); setPage('sessionManagement'); }} onCreateSession={createSession} onManageAdmins={() => { loadAdmins(); setPage('superAdminPanel'); }} onLogout={handleLogout} onDeleteSession={user?.role === 'superadmin' ? deleteSession : undefined} />;
+      case 'superAdminPanel':
+        if (!user || user.role !== 'superadmin') return <HomePage onLogin={handleVoterLogin} onAdminClick={() => setPage('adminLogin')} error={error} />;
+        return <SuperAdminPanel admins={db.admins} currentUid={user.uid} loading={loading} onAddAdmin={addAdmin} onDeleteAdmin={deleteAdmin} onBack={() => setPage('adminDashboard')} />;
       case 'sessionManagement': 
-        if (!currentSessionId || !db.sessions[currentSessionId]) return <HomePage onLogin={handleVoterLogin} onAdminClick={() => setPage('adminLogin')} error={error} />;
+        if (!user || !currentSessionId || !db.sessions[currentSessionId]) return <HomePage onLogin={handleVoterLogin} onAdminClick={() => setPage('adminLogin')} error={error} />;
         return <SessionManagement session={db.sessions[currentSessionId]} votes={db.votes} onAccredit={accreditMember} onUnaccredit={unaccreditMember} onToggleEligibility={toggleMemberEligibility} onChangeElectionStatus={changeElectionStatus} onAddElection={addElectionToSession} onAddMembers={addMembersToSession} onBack={() => setPage('adminDashboard')} onViewResults={(elecId: string) => { setCurrentElectionId(elecId); setPage('results'); }} onReorderElections={reorderElections} isXlsxLoaded={isXlsxLoaded} user={user?.role === 'superadmin' ? user : undefined} onDeleteMember={user?.role === 'superadmin' ? deleteMember : undefined} onDeleteElection={user?.role === 'superadmin' ? deleteElection : undefined}/>;
       case 'voterSession': 
         if (!currentSessionId || !voterKey || !db.sessions[currentSessionId]) return <HomePage onLogin={handleVoterLogin} onAdminClick={() => setPage('adminLogin')} error={error} />;
         // Asegurar que la sesión tenga el id correcto
         const sessionForVoter = { ...db.sessions[currentSessionId], id: currentSessionId };
-        return <VoterSessionView session={sessionForVoter} votes={db.votes[voterKey] || {}} onVoteClick={(elecId: string) => { setCurrentElectionId(elecId); setPage('ballot'); }} onViewResults={(elecId: string) => { setCurrentElectionId(elecId); setPage('voterResults'); }} onExit={() => { setVoterKey(null); setCurrentSessionId(null); setPage('home'); }} />;
+        return <VoterSessionView session={sessionForVoter} votes={db.votes[voterKey] || {}} onVoteClick={(elecId: string) => { setCurrentElectionId(elecId); setPage('ballot'); }} onViewResults={(elecId: string) => { setCurrentElectionId(elecId); setPage('voterResults'); }} onExit={handleVoterExit} />;
       case 'ballot':
         if (!currentSessionId || !currentElectionId || !voterKey || !db.sessions[currentSessionId]) return <HomePage onLogin={handleVoterLogin} onAdminClick={() => setPage('adminLogin')} error={error} />;
         const sessionForBallot = db.sessions[currentSessionId];
@@ -934,7 +881,7 @@ export default function App() {
             onBack={() => setPage('voterSession')}
           />
         );
-      case 'voteSuccess': return <VoteSuccessPage onBackToSession={() => { setCurrentElectionId(null); setPage('voterSession'); }} onExit={() => { setVoterKey(null); setCurrentSessionId(null); setPage('home'); }} />;
+      case 'voteSuccess': return <VoteSuccessPage onBackToSession={() => { setCurrentElectionId(null); setPage('voterSession'); }} onExit={handleVoterExit} />;
       case 'voterResults':
         if (!currentSessionId || !currentElectionId || !voterKey || !db.sessions[currentSessionId]) return <HomePage onLogin={handleVoterLogin} onAdminClick={() => setPage('adminLogin')} error={error} />;
         const sessionForVoterResults = db.sessions[currentSessionId];
@@ -942,7 +889,7 @@ export default function App() {
         if (!electionForVoterResults) return <HomePage onLogin={handleVoterLogin} onAdminClick={() => setPage('adminLogin')} error={error} />;
         return <ResultsPage session={sessionForVoterResults} election={electionForVoterResults} votes={db.votes} onBack={() => { setCurrentElectionId(null); setPage('voterSession'); }} voterView />;
       case 'results': 
-        if (!currentSessionId || !currentElectionId || !db.sessions[currentSessionId]) return <HomePage onLogin={handleVoterLogin} onAdminClick={() => setPage('adminLogin')} error={error} />;
+        if (!user || !currentSessionId || !currentElectionId || !db.sessions[currentSessionId]) return <HomePage onLogin={handleVoterLogin} onAdminClick={() => setPage('adminLogin')} error={error} />;
         const sessionForResults = db.sessions[currentSessionId];
         const electionForResults = sessionForResults.elections[currentElectionId];
         if (!electionForResults) return <HomePage onLogin={handleVoterLogin} onAdminClick={() => setPage('adminLogin')} error={error} />;
@@ -1044,7 +991,7 @@ function HomePage({ onLogin, onAdminClick, error, loading = false }: HomePagePro
 }
 
 function AdminLogin({ onLogin, onBack, error, loading = false }: AdminLoginProps) {
-  const [username, setUsername] = useState<string>('');
+  const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const usernameInputRef = useRef<HTMLInputElement>(null);
   
@@ -1055,7 +1002,7 @@ function AdminLogin({ onLogin, onBack, error, loading = false }: AdminLoginProps
     }
   }, []);
   
-  const handleSubmit = (e: React.FormEvent) => { e.preventDefault(); if (!loading) onLogin(username, password); };
+  const handleSubmit = (e: React.FormEvent) => { e.preventDefault(); if (!loading && email && password) onLogin(email, password); };
   return ( 
     <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200"> 
       <NavigationButton onClick={() => !loading && onBack()} variant="back" className="mb-4" disabled={loading}>
@@ -1067,11 +1014,12 @@ function AdminLogin({ onLogin, onBack, error, loading = false }: AdminLoginProps
           <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400"><UserIcon /></span>
           <input 
             ref={usernameInputRef}
-            type="text" 
-            value={username} 
-            onChange={(e) => setUsername(e.target.value)} 
+            type="email" 
+            autoComplete="username"
+            value={email} 
+            onChange={(e) => setEmail(e.target.value)} 
             className="w-full bg-slate-50 border border-slate-300 rounded-lg p-3 pl-12 focus:outline-none focus:border-cyan-500 focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" 
-            placeholder="Usuario"
+            placeholder="Email"
             disabled={loading}
           />
         </div> 
@@ -1079,6 +1027,7 @@ function AdminLogin({ onLogin, onBack, error, loading = false }: AdminLoginProps
           <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400"><LockIcon /></span>
           <input 
             type="password" 
+            autoComplete="current-password"
             value={password} 
             onChange={(e) => setPassword(e.target.value)} 
             className="w-full bg-slate-50 border border-slate-300 rounded-lg p-3 pl-12 focus:outline-none focus:border-cyan-500 focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" 
@@ -1102,11 +1051,6 @@ function AdminLogin({ onLogin, onBack, error, loading = false }: AdminLoginProps
         </button> 
       </form> 
       {error && <div role="alert"><p className="text-red-500 mt-4 text-center">{error}</p></div>} 
-      {import.meta.env.DEV && (
-        <div className="text-xs text-slate-400 mt-4 text-center">
-          <p>Users: admin (pass: 1234), superadmin (pass: super)</p>
-        </div>
-      )} 
     </div> 
   );
 }
@@ -1580,14 +1524,17 @@ function BallotPage({ session, election, votes, voterKey, previousVotes, onVote,
         return getExcludedNamesForElection(session, election.id, votes);
     }, [session, election.id, votes]);
 
-    const baseMembers = useMemo(
-        () => getBallotBaseMembers(session.members, election),
+    // Censo fijado al abrir (eligibleNames); los votantes no pueden leer la colección members.
+    const baseNames = useMemo(
+        () => Array.isArray(election.eligibleNames)
+            ? election.eligibleNames
+            : getBallotBaseMembers(session.members, election).map((m: Member) => m.name),
         [session.members, election]
     );
 
     const candidates = useMemo(
-        () => baseMembers.filter((m: Member) => !excluded.has(m.name)),
-        [baseMembers, excluded]
+        () => baseNames.filter((name: string) => !excluded.has(name)),
+        [baseNames, excluded]
     );
 
     const cannotCompleteBallot = candidates.length < election.positionsToElect;
@@ -1671,8 +1618,8 @@ function BallotPage({ session, election, votes, voterKey, previousVotes, onVote,
                             className="w-full bg-slate-50 border border-slate-200 rounded-lg p-3 disabled:opacity-50"
                         >
                             <option value="" disabled>Selecciona una persona...</option>
-                            {candidates.map((c: Member) => (
-                                <option key={c.id} value={c.name}>{c.name}</option>
+                            {candidates.map((name: string) => (
+                                <option key={name} value={name}>{name}</option>
                             ))}
                         </select>
                     </div>
@@ -1712,8 +1659,9 @@ function VoteSuccessPage({ onBackToSession, onExit }: VoteSuccessPageProps) {
 
 function ResultsPage({ session, election, votes: _initialVotes, onBack, onAddElection, voterView }: ResultsPageProps) {
     // Miembros en tiempo real para recuento correcto entre ventanas
-    const { members: realtimeMembers, membersReady, loading: sessionLoading } = useRealtimeSession(session.id || null);
-    const { votes: realtimeVotes, loading: votesLoading } = useRealtimeVotes(session.id || null, election.id || null);
+    // Los votantes no pueden leer miembros ni votos: solo ven el resultado fijado al cerrar.
+    const { members: realtimeMembers, membersReady, loading: sessionLoading } = useRealtimeSession(session.id || null, { members: !voterView });
+    const { votes: realtimeVotes, loading: votesLoading } = useRealtimeVotes(session.id || null, election.id || null, !voterView);
 
     const sessionMembers = membersReady ? realtimeMembers : session.members;
     // Solo votos en tiempo real de esta elección (sin snapshots iniciales obsoletos)
@@ -1729,6 +1677,7 @@ function ResultsPage({ session, election, votes: _initialVotes, onBack, onAddEle
       tiedCandidates,
       tiebreakerPositions,
       tiedVoteCount,
+      fromSnapshot,
     } = getElectionOutcome(election, sessionMembers, votes);
     const electedText = electedSummaryText(electedEntries);
     const tiebreakerElection = session.elections
@@ -1756,7 +1705,9 @@ function ResultsPage({ session, election, votes: _initialVotes, onBack, onAddEle
             <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full">
                 <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver a la sesión</NavigationButton>
                 <h2 className="text-2xl font-bold text-cyan-700 mb-2">Resultados: {election.name}</h2>
-                {votesLoading && <div className="text-center py-4"><div className="animate-spin rounded-full h-6 w-6 border-b-2 border-cyan-500 mx-auto mb-2"></div><p className="text-sm text-slate-500">Actualizando resultados...</p></div>}
+                {!fromSnapshot ? (
+                    <p className="text-slate-500">Los resultados estarán disponibles cuando se cierre la votación.</p>
+                ) : (<>
                 <div className="flex gap-4 text-center border-b border-slate-200 pb-4 mb-4">
                     <div className="flex-1">
                         <div className="text-2xl font-bold text-slate-700">{papeletasEmitidas}<span className="text-lg text-slate-400">/{totalPapeletas}</span></div>
@@ -1777,6 +1728,7 @@ function ResultsPage({ session, election, votes: _initialVotes, onBack, onAddEle
                         <p className="text-slate-500">Sin votos emitidos.</p>
                     )}
                 </div>
+                </>)}
             </div>
         );
     }
@@ -1784,14 +1736,20 @@ function ResultsPage({ session, election, votes: _initialVotes, onBack, onAddEle
     return ( <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full"> <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver a gestión</NavigationButton> <h2 className="text-2xl font-bold text-cyan-700 mb-2">Resultados: {election.name}</h2> {votesLoading && <div className="text-center py-4"><div className="animate-spin rounded-full h-6 w-6 border-b-2 border-cyan-500 mx-auto mb-2"></div><p className="text-sm text-slate-500">Actualizando resultados...</p></div>} <div className="flex gap-4 text-center border-b border-slate-200 pb-4 mb-4"> <div className="flex-1"> <div className="text-2xl font-bold text-slate-700">{papeletasEmitidas}<span className="text-lg text-slate-400">/{totalPapeletas}</span></div> <div className="text-sm text-slate-500">Papeletas emitidas</div> </div> </div> {tiedCandidates.length > 0 && onAddElection && !tiebreakerElection && canCreateTiebreaker && <div className="my-4"><button onClick={createTiebreaker} className="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold py-2 rounded-lg">Crear votación de desempate</button></div>} <div className="space-y-3"> {sortedResults.map(([name, count], index) => ( <div key={name} className="bg-slate-50 p-3 rounded-lg border border-slate-200"> <div className="flex justify-between items-center text-slate-800"><span className="font-semibold">{index + 1}. {name}</span><span className="font-bold text-cyan-600">{getVoteText(count)}</span></div> <div className="w-full bg-slate-200 rounded-full h-2.5 mt-2"><div className="bg-cyan-500 h-2.5 rounded-full transition-[width] duration-300 ease-out motion-reduce:duration-0" style={{ width: maxVotes > 0 ? `${(count / maxVotes) * 100}%` : '0%' }}></div></div> </div> ))} </div> </div> );
 }
 
-function SuperAdminPanel({ admins, onAddAdmin, onDeleteAdmin, onBack }: SuperAdminPanelProps) {
-    const [username, setUsername] = useState<string>('');
+function SuperAdminPanel({ admins, currentUid, loading, onAddAdmin, onDeleteAdmin, onBack }: SuperAdminPanelProps) {
+    const [email, setEmail] = useState<string>('');
     const [password, setPassword] = useState<string>('');
     const [name, setName] = useState<string>('');
-    const [deleteTarget, setDeleteTarget] = useState<{ adminId: string; adminName: string } | null>(null);
-    const handleSubmit = (e: React.FormEvent) => { e.preventDefault(); if (!username || !password || !name) { alert('Por favor, completa todos los campos.'); return; } onAddAdmin(username, password, name); setUsername(''); setPassword(''); setName(''); };
-    const managerAdmins = Object.entries(admins).filter(([, details]: [string, Admin]) => details.role === 'manager');
-    return ( <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full"> <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver al panel</NavigationButton> <h2 className="text-2xl font-bold text-cyan-700 mb-4">Gestionar administradores</h2> <div className="mb-6 border-t border-slate-200 pt-4"> <h3 className="text-lg font-semibold text-slate-700 mb-2">Crear nuevo administrador</h3> <form onSubmit={handleSubmit} className="space-y-3"> <input type="text" value={name} onChange={e => setName(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-3 rounded-lg" placeholder="Nombre completo" /> <input type="text" value={username} onChange={e => setUsername(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-3 rounded-lg" placeholder="Nombre de usuario" /> <input type="password" value={password} onChange={e => setPassword(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-3 rounded-lg" placeholder="Contraseña" /> <button type="submit" className="w-full bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-2 rounded-lg shadow">Crear administrador</button> </form> </div> <h3 className="text-lg font-semibold text-slate-700 border-b border-slate-200 pb-2 mb-4">Lista de administradores</h3> <div className="space-y-2 max-h-60 scroll-list pr-2"> {managerAdmins.map(([adminId, details]) => ( <div key={adminId} className="bg-slate-100 p-3 pr-8 rounded-lg flex justify-between items-center relative"> <button type="button" onClick={() => setDeleteTarget({ adminId, adminName: details.name })} className="absolute top-2 right-2 min-w-[44px] min-h-[44px] p-2 flex items-center justify-center rounded-lg text-red-600 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" aria-label="Eliminar administrador" title="Eliminar"><TrashIcon /></button> <div> <p className="font-semibold text-slate-800">{details.name}</p> <p className="text-sm text-slate-500">Usuario: {details.username}</p> </div> </div> ))} </div> {deleteTarget && <ConfirmDeleteModal isOpen={!!deleteTarget} onClose={() => setDeleteTarget(null)} onConfirm={() => { onDeleteAdmin(deleteTarget.adminId, deleteTarget.adminName); setDeleteTarget(null); }} title="Eliminar administrador" message={`¿Eliminar a ${deleteTarget.adminName}? Esta acción no se puede deshacer.`} />} </div> );
+    const [deleteTarget, setDeleteTarget] = useState<{ uid: string; adminName: string } | null>(null);
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!email || !password || !name) { alert('Por favor, completa todos los campos.'); return; }
+        if (password.length < 8) { alert('La contraseña debe tener al menos 8 caracteres.'); return; }
+        const ok = await onAddAdmin(email, password, name);
+        if (ok) { setEmail(''); setPassword(''); setName(''); }
+    };
+    const sortedAdmins = [...admins].sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
+    return ( <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full"> <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver al panel</NavigationButton> <h2 className="text-2xl font-bold text-cyan-700 mb-4">Gestionar administradores</h2> <div className="mb-6 border-t border-slate-200 pt-4"> <h3 className="text-lg font-semibold text-slate-700 mb-2">Crear nuevo administrador</h3> <form onSubmit={handleSubmit} className="space-y-3"> <input type="text" value={name} onChange={e => setName(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-3 rounded-lg" placeholder="Nombre completo" disabled={loading} /> <input type="email" autoComplete="off" value={email} onChange={e => setEmail(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-3 rounded-lg" placeholder="Email" disabled={loading} /> <input type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-3 rounded-lg" placeholder="Contraseña (mínimo 8 caracteres)" disabled={loading} /> <button type="submit" disabled={loading} className="w-full bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-2 rounded-lg shadow disabled:opacity-50">Crear administrador</button> </form> </div> <h3 className="text-lg font-semibold text-slate-700 border-b border-slate-200 pb-2 mb-4">Lista de administradores</h3> <div className="space-y-2 max-h-60 scroll-list pr-2"> {sortedAdmins.map((admin) => ( <div key={admin.uid} className="bg-slate-100 p-3 pr-8 rounded-lg flex justify-between items-center relative"> {admin.role === 'admin' && admin.uid !== currentUid && <button type="button" onClick={() => setDeleteTarget({ uid: admin.uid, adminName: admin.name })} className="absolute top-2 right-2 min-w-[44px] min-h-[44px] p-2 flex items-center justify-center rounded-lg text-red-600 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" aria-label="Eliminar administrador" title="Eliminar"><TrashIcon /></button>} <div> <p className="font-semibold text-slate-800">{admin.name}{admin.role === 'superadmin' && <span className="ml-2 text-xs font-semibold text-slate-500">superadmin</span>}</p> <p className="text-sm text-slate-500">{admin.email ?? admin.username}</p> </div> </div> ))} {sortedAdmins.length === 0 && <p className="text-slate-500 text-center py-4">{loading ? 'Cargando…' : 'No hay administradores.'}</p>} </div> {deleteTarget && <ConfirmDeleteModal isOpen={!!deleteTarget} onClose={() => setDeleteTarget(null)} onConfirm={() => { onDeleteAdmin(deleteTarget.uid, deleteTarget.adminName); setDeleteTarget(null); }} title="Eliminar administrador" message={`¿Eliminar a ${deleteTarget.adminName}? Esta acción no se puede deshacer.`} />} </div> );
 }
 
 

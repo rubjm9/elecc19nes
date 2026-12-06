@@ -1,15 +1,5 @@
 
-/** Alfabeto sin 0, O ni Q para evitar confusiones al dictar o leer credenciales (solo ASCII; no incluye ñ). */
-const VOTER_KEY_ALPHABET = '123456789ABCDEFGHIJKLMNPRSTUVWXYZ';
-
-// Generar clave única de 5 caracteres
-export const generateKey = (): string => {
-  let out = '';
-  for (let i = 0; i < 5; i++) {
-    out += VOTER_KEY_ALPHABET[Math.floor(Math.random() * VOTER_KEY_ALPHABET.length)];
-  }
-  return out;
-};
+export { generateKey, generateUniqueKeys, normalizeVoterKey, isWellFormedVoterKey } from './voterKeys';
 
 // Generar ID único para elementos
 export const generateId = (prefix: string = 'id'): string => {

@@ -29,6 +29,8 @@ export interface ElectionResultSnapshot {
   /** Papeletas contadas y presentes en el momento del cierre. */
   ballotCount: number;
   presentCount: number;
+  /** Desempate resuelto al abrir sin votación: quedaban tantos elegibles como plazas (o menos). */
+  resolvedWithoutVote?: boolean;
 }
 
 /** Recuento por apariciones en papeletas (misma regla que la UI histórica). */

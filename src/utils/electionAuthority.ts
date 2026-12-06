@@ -4,6 +4,7 @@
  */
 import {
   buildElectionResultSnapshot,
+  findParentElection,
   findRootElection,
   getCandidateNamesForElectionTally,
   getExcludedNamesForElection,
@@ -40,9 +41,16 @@ export function sessionNeedsLiveVotes(session: SessionView): boolean {
   return Object.values(session.elections).some((e) => e.status === 'Cerrada' && !e.result);
 }
 
+/** true si la elección es una ronda de desempate (enlazada a un padre o con lista explícita de empatados). */
+export function isTiebreakElection(election: ElectionForExclusion, allElections: ElectionForExclusion[]): boolean {
+  return Boolean(findParentElection(election, allElections)) || Boolean(election.candidates && election.candidates.length > 0);
+}
+
 /**
- * Censo elegible a fijar al abrir: lista de empatados (desempate) o Presentes con isEligible,
- * quitando a quienes ya han salido elegidos en cualquier elección cerrada de la sesión.
+ * Censo elegible a fijar al abrir, quitando a quienes ya han salido elegidos en cualquier
+ * elección cerrada de la sesión:
+ * - elección ordinaria: miembros Presente con isEligible;
+ * - desempate: los empatados que siguen siendo miembros con status Presente.
  */
 export function computeEligibleNamesAtOpen(
   session: SessionView,
@@ -51,12 +59,52 @@ export function computeEligibleNamesAtOpen(
 ): string[] {
   const election = session.elections[electionId];
   if (!election) return [];
-  const base =
-    election.candidates && election.candidates.length > 0
-      ? election.candidates
-      : session.members.filter((m) => m.status === 'Presente' && m.isEligible).map((m) => m.name);
+  let base: string[];
+  if (election.candidates && election.candidates.length > 0) {
+    const present = new Set(session.members.filter((m) => m.status === 'Presente').map((m) => m.name));
+    base = election.candidates.filter((n) => present.has(n));
+  } else {
+    base = session.members.filter((m) => m.status === 'Presente' && m.isEligible).map((m) => m.name);
+  }
   const excluded = getExcludedNamesForElection(session, electionId, votes);
   return [...new Set(base)].filter((n) => !excluded.has(n));
+}
+
+export type ElectionOpenPlan =
+  | { kind: 'open'; eligibleNames: string[] }
+  | { kind: 'resolved'; eligibleNames: string[]; result: ElectionResultSnapshot };
+
+/**
+ * Qué hacer al abrir. En un desempate, si tras filtrar (presentes y no elegidos) quedan tantos
+ * elegibles como plazas o menos, no hay nada que votar: quedan elegidos directamente y la ronda
+ * se cierra sin votación. Si no queda nadie, la plaza queda vacante (electedNames vacío).
+ */
+export function planElectionOpen(
+  session: SessionView,
+  electionId: string,
+  votes: SessionVotesMap
+): ElectionOpenPlan | null {
+  const election = session.elections[electionId];
+  if (!election) return null;
+  const eligibleNames = computeEligibleNamesAtOpen(session, electionId, votes);
+  const tiebreak = isTiebreakElection(election, Object.values(session.elections));
+  if (tiebreak && eligibleNames.length <= election.positionsToElect) {
+    return {
+      kind: 'resolved',
+      eligibleNames,
+      result: {
+        electedNames: [...eligibleNames],
+        tiedNames: [],
+        tiebreakerPositions: 0,
+        tiedVoteCount: 0,
+        tally: eligibleNames.map((name) => ({ name, votes: 0 })),
+        ballotCount: 0,
+        presentCount: session.members.filter((m) => m.status === 'Presente').length,
+        resolvedWithoutVote: true,
+      },
+    };
+  }
+  return { kind: 'open', eligibleNames };
 }
 
 /** Candidatos votables ahora mismo: censo de la elección menos quienes ya han salido elegidos. */

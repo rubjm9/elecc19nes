@@ -13,20 +13,42 @@ export interface ElectionRequest {
   electionId: string;
 }
 
-export interface CastVoteRequest extends ElectionRequest {
-  voterKey: string;
+/** La identidad del votante (sesión y clave) la toma el servidor de sus claims de Auth. */
+export interface CastVoteRequest {
+  electionId: string;
   selections: string[];
 }
 
-export const callOpenElection = httpsCallable<ElectionRequest, { status: string; eligibleNames: string[] }>(
-  functions,
-  'openElection'
-);
+export interface AdminSummary {
+  uid: string;
+  email: string | null;
+  name: string;
+  role: 'admin' | 'superadmin';
+  username: string;
+}
+
+export const callOpenElection = httpsCallable<
+  ElectionRequest,
+  { status: string; eligibleNames: string[]; resolvedWithoutVote: boolean; electedNames?: string[] }
+>(functions, 'openElection');
 export const callCloseElection = httpsCallable<
   ElectionRequest,
   { status: string; alreadyClosed: boolean; tiebreakerId?: string | null }
 >(functions, 'closeElection');
 export const callCastVote = httpsCallable<CastVoteRequest, { voteId: string }>(functions, 'castVote');
+export const callGetMyVotes = httpsCallable<void, { votes: { [electionId: string]: string[] } }>(functions, 'getMyVotes');
+export const callRedeemVoterKey = httpsCallable<
+  { key: string },
+  { accredited: boolean; sessionId: string | null; memberId: string | null; voterKey?: string }
+>(functions, 'redeemVoterKey');
+export const callDeleteSession = httpsCallable<{ sessionId: string }, unknown>(functions, 'deleteSession');
+export const callDeleteElection = httpsCallable<{ electionId: string; sessionId?: string }, unknown>(functions, 'deleteElection');
+export const callListAdmins = httpsCallable<void, { admins: AdminSummary[] }>(functions, 'listAdmins');
+export const callCreateAdmin = httpsCallable<{ email: string; password: string; name: string }, { uid: string }>(
+  functions,
+  'createAdmin'
+);
+export const callDeleteAdmin = httpsCallable<{ uid: string }, { uid: string }>(functions, 'deleteAdmin');
 
 /** Motivo de rechazo enviado por el servidor (`details.reason`), si lo hay. */
 export function getRejectionReason(error: unknown): string | null {
