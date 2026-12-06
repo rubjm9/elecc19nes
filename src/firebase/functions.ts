@@ -1,5 +1,6 @@
 import { getFunctions, httpsCallable, connectFunctionsEmulator } from 'firebase/functions';
 import app from './config';
+import './appCheck';
 
 /** Misma región que las Cloud Functions desplegadas (functions/src/index.ts). */
 export const functions = getFunctions(app, 'europe-west1');
@@ -29,7 +30,7 @@ export interface AdminSummary {
 
 export const callOpenElection = httpsCallable<
   ElectionRequest,
-  { status: string; eligibleNames: string[]; resolvedWithoutVote: boolean; electedNames?: string[] }
+  { status: string; eligibleIds: string[]; resolvedWithoutVote: boolean; electedIds?: string[] }
 >(functions, 'openElection');
 export const callCloseElection = httpsCallable<
   ElectionRequest,
@@ -43,6 +44,18 @@ export const callRedeemVoterKey = httpsCallable<
 >(functions, 'redeemVoterKey');
 export const callDeleteSession = httpsCallable<{ sessionId: string }, unknown>(functions, 'deleteSession');
 export const callDeleteElection = httpsCallable<{ electionId: string; sessionId?: string }, unknown>(functions, 'deleteElection');
+export const callReorderElections = httpsCallable<
+  { sessionId: string; electionIds: string[] },
+  { electionOrder: string[] }
+>(functions, 'reorderElections');
+export const callDeleteMember = httpsCallable<{ memberId: string }, { votes: number; deleted: boolean }>(
+  functions,
+  'deleteMember'
+);
+export const callAllocateVoterKeys = httpsCallable<{ count: number }, { keys: string[] }>(
+  functions,
+  'allocateVoterKeys'
+);
 export const callListAdmins = httpsCallable<void, { admins: AdminSummary[] }>(functions, 'listAdmins');
 export const callCreateAdmin = httpsCallable<{ email: string; password: string; name: string }, { uid: string }>(
   functions,

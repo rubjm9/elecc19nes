@@ -6,6 +6,7 @@ import {
   connectAuthEmulator,
 } from 'firebase/auth';
 import app from './config';
+import './appCheck';
 import { callRedeemVoterKey } from './functions';
 
 export const auth = getAuth(app);

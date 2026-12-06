@@ -44,19 +44,15 @@ export VITE_FIREBASE_AUTH_DOMAIN="tu_proyecto.firebaseapp.com"
 
 ## 🔐 Configuración de Seguridad
 
-### Reglas de Firestore Recomendadas
-```javascript
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    // Solo permitir lectura/escritura desde tu aplicación
-    match /{document=**} {
-      allow read, write: if request.auth != null || 
-        request.origin.matches('https://tu-dominio.com');
-    }
-  }
-}
-```
+### Reglas de Firestore
+Las reglas vigentes están en [`firestore.rules`](firestore.rules) (con tests en `tests/rules`). Resumen:
+- Todo acceso exige Firebase Auth: administradores (email/contraseña, claims `role` y `username`) o votantes anónimos con claims de sesión.
+- Un administrador solo lee y gestiona **sus** sesiones (`createdBy == username`) y su censo, elecciones y votos; el superadministrador, todas.
+- Los votos, la apertura/cierre, los resultados, el orden de las elecciones y los borrados los hace únicamente el servidor (Cloud Functions).
+- No uses reglas del tipo `allow read, write: if true` ni `request.origin` (no existe en las reglas de Firestore).
+
+### App Check (opcional, recomendado en producción)
+Reduce el abuso desde clientes que no son tu web. Ver [`MIGRATION.md`](MIGRATION.md#app-check) para activarlo sin romper el desarrollo local.
 
 ### Restricciones de API Key
 - Limita la clave a solo tu dominio

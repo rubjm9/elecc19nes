@@ -61,6 +61,7 @@ async function call(name, data, idToken) {
 
 let adminToken;
 let superadminToken;
+let otherAdminToken;
 const adminCall = (name, data) => call(name, data, adminToken);
 
 const voterTokens = new Map();
@@ -74,6 +75,9 @@ async function voterToken(sessionId, voter) {
   return voterTokens.get(key);
 }
 
+/** Id del miembro `name` de la sesión `s` (seedSession los crea con id determinista). */
+const mid = (s, name) => `${s}_${name}`;
+
 const KEY_ALPHABET = '123456789ABCDEFGHIJKLMNPRSTUVWXYZ';
 const randomKey = () => Array.from({ length: 5 }, () => KEY_ALPHABET[Math.floor(Math.random() * KEY_ALPHABET.length)]).join('');
 
@@ -84,10 +88,10 @@ async function seedSession(nVoters = 4) {
   await db.collection('sessions').doc(sessionId).set({ name: 'Test', createdBy: 'test', electionOrder: [] });
   const batch = db.batch();
   for (let i = 1; i <= nVoters; i++) {
-    batch.set(db.collection('members').doc(), { name: `V${i}`, key: `${sessionId}V${i}`, status: 'Presente', isEligible: false, sessionId });
+    batch.set(db.collection('members').doc(`${sessionId}_V${i}`), { name: `V${i}`, key: `${sessionId}V${i}`, status: 'Presente', isEligible: false, sessionId });
   }
   for (const name of ['P', 'Q', 'R']) {
-    batch.set(db.collection('members').doc(), { name, key: `${sessionId}${name}`, status: 'Presente', isEligible: true, sessionId });
+    batch.set(db.collection('members').doc(`${sessionId}_${name}`), { name, key: `${sessionId}${name}`, status: 'Presente', isEligible: true, sessionId });
   }
   await batch.commit();
   return sessionId;
@@ -108,6 +112,7 @@ before(async () => {
     try { await fetch(`${FUNCTIONS}/castVote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"data":{}}' }); break; } catch { await new Promise((r) => setTimeout(r, 500)); }
   }
   adminToken = await idTokenFor('admin-test', { role: 'admin', username: 'test' });
+  otherAdminToken = await idTokenFor('admin-other', { role: 'admin', username: 'otro' });
   superadminToken = await idTokenFor('superadmin-test', { role: 'superadmin', username: 'super' });
 });
 
@@ -116,7 +121,7 @@ test('doble envío concurrente deja un único documento de voto', async () => {
   const e = `${s}_A`;
   await addElection(s, e, 'Presidencia');
   assert.equal((await adminCall('openElection', { sessionId: s, electionId: e })).ok, true);
-  const results = await Promise.all([vote(s, e, 'V1', ['P']), vote(s, e, 'V1', ['P']), vote(s, e, 'V1', ['Q'])]);
+  const results = await Promise.all([vote(s, e, 'V1', [mid(s, 'P')]), vote(s, e, 'V1', [mid(s, 'P')]), vote(s, e, 'V1', [mid(s, 'Q')])]);
   assert.ok(results.every((r) => r.ok));
   const docs = await db.collection('votes').where('electionId', '==', e).get();
   assert.equal(docs.size, 1);
@@ -131,13 +136,13 @@ test('rechaza votante no presente, candidato fuera del censo y voto tras el cier
 
   const v2 = (await db.collection('members').where('key', '==', `${s}V2`).get()).docs[0];
   await v2.ref.update({ status: 'Invitado' });
-  assert.equal((await vote(s, e, 'V2', ['P'])).reason, 'VOTER_NOT_PRESENT');
-  assert.equal((await vote(s, e, 'V1', ['V3'])).reason, 'CANDIDATE_NOT_ELIGIBLE');
-  assert.equal((await vote(s, e, 'V1', ['P', 'Q'])).reason, 'INVALID_SELECTIONS');
+  assert.equal((await vote(s, e, 'V2', [mid(s, 'P')])).reason, 'VOTER_NOT_PRESENT');
+  assert.equal((await vote(s, e, 'V1', [mid(s, 'V3')])).reason, 'CANDIDATE_NOT_ELIGIBLE');
+  assert.equal((await vote(s, e, 'V1', [mid(s, 'P'), mid(s, 'Q')])).reason, 'INVALID_SELECTIONS');
 
-  await vote(s, e, 'V1', ['P']);
+  await vote(s, e, 'V1', [mid(s, 'P')]);
   assert.equal((await adminCall('closeElection', { sessionId: s, electionId: e })).ok, true);
-  assert.equal((await vote(s, e, 'V3', ['Q'])).reason, 'ELECTION_NOT_OPEN');
+  assert.equal((await vote(s, e, 'V3', [mid(s, 'Q')])).reason, 'ELECTION_NOT_OPEN');
 });
 
 test('empate: dos cierres simultáneos crean un único desempate con parentElectionId y round', async () => {
@@ -145,7 +150,7 @@ test('empate: dos cierres simultáneos crean un único desempate con parentElect
   const e = `${s}_A`;
   await addElection(s, e, 'Presidencia');
   await adminCall('openElection', { sessionId: s, electionId: e });
-  await Promise.all([vote(s, e, 'V1', ['P']), vote(s, e, 'V2', ['P']), vote(s, e, 'V3', ['Q']), vote(s, e, 'V4', ['Q'])]);
+  await Promise.all([vote(s, e, 'V1', [mid(s, 'P')]), vote(s, e, 'V2', [mid(s, 'P')]), vote(s, e, 'V3', [mid(s, 'Q')]), vote(s, e, 'V4', [mid(s, 'Q')])]);
 
   const closes = await Promise.all([
     adminCall('closeElection', { sessionId: s, electionId: e }),
@@ -157,7 +162,7 @@ test('empate: dos cierres simultáneos crean un único desempate con parentElect
   const tb = tbs.docs[0];
   assert.equal(tb.id, `${e}_tb1`);
   assert.equal(tb.get('round'), 1);
-  assert.deepEqual([...tb.get('candidates')].sort(), ['P', 'Q']);
+  assert.deepEqual([...tb.get('candidates')].sort(), [mid(s, 'P'), mid(s, 'Q')]);
   const order = (await db.collection('sessions').doc(s).get()).get('electionOrder');
   assert.deepEqual(order, [e, tb.id]);
 });
@@ -169,30 +174,37 @@ test('quien sale elegido en otra elección deja de ser elegible en el desempate 
   await addElection(s, a, 'Presidencia');
   await addElection(s, b, 'Secretaría');
   await adminCall('openElection', { sessionId: s, electionId: a });
-  await Promise.all([vote(s, a, 'V1', ['P']), vote(s, a, 'V2', ['P']), vote(s, a, 'V3', ['Q']), vote(s, a, 'V4', ['Q'])]);
+  await Promise.all([vote(s, a, 'V1', [mid(s, 'P')]), vote(s, a, 'V2', [mid(s, 'P')]), vote(s, a, 'V3', [mid(s, 'Q')]), vote(s, a, 'V4', [mid(s, 'Q')])]);
   await adminCall('closeElection', { sessionId: s, electionId: a });
 
   // Antes de resolver el desempate se vota B y sale Q.
   await adminCall('openElection', { sessionId: s, electionId: b });
-  await Promise.all([vote(s, b, 'V1', ['Q']), vote(s, b, 'V2', ['Q']), vote(s, b, 'V3', ['R'])]);
+  await Promise.all([vote(s, b, 'V1', [mid(s, 'Q')]), vote(s, b, 'V2', [mid(s, 'Q')]), vote(s, b, 'V3', [mid(s, 'R')])]);
   await adminCall('closeElection', { sessionId: s, electionId: b });
 
   const tbId = `${a}_tb1`;
   const opened = await adminCall('openElection', { sessionId: s, electionId: tbId });
-  assert.deepEqual(opened.data.eligibleNames, ['P']);
-  assert.equal((await vote(s, tbId, 'V1', ['Q'])).reason, 'CANDIDATE_NOT_ELIGIBLE');
+  assert.deepEqual(opened.data.eligibleIds, [mid(s, 'P')]);
+  assert.deepEqual((await db.collection('elections').doc(tbId).get()).get('candidateNames'), { [mid(s, 'P')]: 'P' });
+  assert.equal((await vote(s, tbId, 'V1', [mid(s, 'Q')])).reason, 'CANDIDATE_NOT_ELIGIBLE');
   // Q (elegido) sigue pudiendo votar.
-  assert.equal((await vote(s, tbId, 'Q', ['P'])).ok, true);
+  assert.equal((await vote(s, tbId, 'Q', [mid(s, 'P')])).ok, true);
 });
 
 test('control de acceso: sin token, votante en operaciones de admin y admin en operaciones de superadmin', async () => {
   const s = await seedSession();
   const e = `${s}_A`;
   await addElection(s, e, 'Presidencia');
-  assert.equal((await call('castVote', { electionId: e, selections: ['P'] })).reason, 'UNAUTHENTICATED');
+  assert.equal((await call('castVote', { electionId: e, selections: [mid(s, 'P')] })).reason, 'UNAUTHENTICATED');
   assert.equal((await call('openElection', { sessionId: s, electionId: e }, await voterToken(s, 'V1'))).reason, 'NOT_ADMIN');
-  assert.equal((await adminCall('castVote', { electionId: e, selections: ['P'] })).reason, 'NOT_VOTER');
+  assert.equal((await adminCall('castVote', { electionId: e, selections: [mid(s, 'P')] })).reason, 'NOT_VOTER');
   assert.equal((await adminCall('deleteSession', { sessionId: s })).reason, 'NOT_SUPERADMIN');
+  // Un administrador solo gestiona sus sesiones (createdBy == username); el superadmin, todas.
+  const foreign = (name, data) => call(name, data, otherAdminToken);
+  assert.equal((await foreign('openElection', { sessionId: s, electionId: e })).reason, 'SESSION_FORBIDDEN');
+  assert.equal((await foreign('closeElection', { sessionId: s, electionId: e })).reason, 'SESSION_FORBIDDEN');
+  assert.equal((await foreign('reorderElections', { sessionId: s, electionIds: [e] })).reason, 'SESSION_FORBIDDEN');
+  assert.equal((await call('openElection', { sessionId: s, electionId: e }, superadminToken)).ok, true);
   assert.equal((await call('deleteSession', { sessionId: s }, superadminToken)).ok, true);
   assert.equal((await db.collection('sessions').doc(s).get()).exists, false);
   assert.equal((await db.collection('members').where('sessionId', '==', s).get()).size, 0);
@@ -220,9 +232,9 @@ test('redeemVoterKey: canje de clave, claims de votante y voto con la identidad 
   assert.deepEqual((await auth.getUser(user.uid)).customClaims, { role: 'voter', sessionId: s, memberId: memberRef.id, voterKey: key });
 
   const token = await refreshIdToken(user.refreshToken);
-  assert.equal((await call('castVote', { electionId: e, selections: ['P'] }, token)).ok, true);
+  assert.equal((await call('castVote', { electionId: e, selections: [mid(s, 'P')] }, token)).ok, true);
   const myVotes = await call('getMyVotes', {}, token);
-  assert.deepEqual(myVotes.data.votes, { [e]: ['P'] });
+  assert.deepEqual(myVotes.data.votes, { [e]: [mid(s, 'P')] });
   // El voto queda a nombre de la clave del token, no de lo que envíe el cliente.
   assert.equal((await db.collection('votes').doc(`${e}_${key}`).get()).get('voterKey'), key);
 });
@@ -236,4 +248,89 @@ test('redeemVoterKey: claves inválidas y límite de intentos por usuario', asyn
   }
   assert.equal(last.reason, 'RATE_LIMITED');
   assert.equal((await call('redeemVoterKey', { key: 'ZZZZZ' })).reason, 'UNAUTHENTICATED');
+});
+
+test('reorderElections: solo se mueven las Prevista; las abiertas/cerradas conservan su posición', async () => {
+  const s = await seedSession();
+  const [a, b, c] = [`${s}_A`, `${s}_B`, `${s}_C`];
+  await addElection(s, a, 'Presidencia');
+  await addElection(s, b, 'Secretaría');
+  await addElection(s, c, 'Tesorería');
+  await adminCall('openElection', { sessionId: s, electionId: a });
+
+  // A está abierta (posición 0): moverla es rechazado y el orden no cambia.
+  assert.equal((await adminCall('reorderElections', { sessionId: s, electionIds: [c, b, a] })).reason, 'ORDER_LOCKED');
+  assert.equal((await adminCall('reorderElections', { sessionId: s, electionIds: [a, b] })).reason, 'INVALID_ORDER');
+  assert.equal((await adminCall('reorderElections', { sessionId: s, electionIds: [a, b, 'otra'] })).reason, 'INVALID_ORDER');
+  assert.deepEqual((await db.collection('sessions').doc(s).get()).get('electionOrder'), [a, b, c]);
+
+  assert.equal((await adminCall('reorderElections', { sessionId: s, electionIds: [a, c, b] })).ok, true);
+  assert.deepEqual((await db.collection('sessions').doc(s).get()).get('electionOrder'), [a, c, b]);
+});
+
+test('deleteMember borra al miembro y sus votos; solo el superadmin', async () => {
+  const s = await seedSession();
+  const e = `${s}_A`;
+  await addElection(s, e, 'Presidencia');
+  await adminCall('openElection', { sessionId: s, electionId: e });
+  await vote(s, e, 'V1', [mid(s, 'P')]);
+  await vote(s, e, 'V2', [mid(s, 'P')]);
+
+  assert.equal((await adminCall('deleteMember', { memberId: mid(s, 'V1') })).reason, 'NOT_SUPERADMIN');
+  const res = await call('deleteMember', { memberId: mid(s, 'V1') }, superadminToken);
+  assert.deepEqual(res.data, { votes: 1, deleted: true });
+  assert.equal((await db.collection('members').doc(mid(s, 'V1')).get()).exists, false);
+  const left = await db.collection('votes').where('electionId', '==', e).get();
+  assert.deepEqual(left.docs.map((d) => d.id), [`${e}_${s}V2`]);
+});
+
+test('allocateVoterKeys devuelve claves únicas que no existen en ningún miembro', async () => {
+  const s = await seedSession();
+  const res = await adminCall('allocateVoterKeys', { count: 200 });
+  assert.equal(res.ok, true);
+  assert.equal(new Set(res.data.keys).size, 200);
+  assert.ok(res.data.keys.every((k) => /^[1-9A-Z]{5}$/.test(k)));
+  const taken = await db.collection('members').where('key', 'in', res.data.keys.slice(0, 30)).get();
+  assert.equal(taken.size, 0);
+  assert.equal((await adminCall('allocateVoterKeys', { count: 0 })).reason, 'INVALID_COUNT');
+  assert.equal((await adminCall('allocateVoterKeys', { count: 5000 })).reason, 'INVALID_COUNT');
+  assert.equal((await call('allocateVoterKeys', { count: 5 }, await voterToken(s, 'V1'))).reason, 'NOT_ADMIN');
+});
+
+test('deleteSession borra más de 500 documentos sin fallar', async () => {
+  const s = await seedSession(1);
+  const e = `${s}_A`;
+  await addElection(s, e, 'Presidencia');
+  for (let start = 0; start < 1200; start += 400) {
+    const batch = db.batch();
+    for (let i = start; i < Math.min(start + 400, 1200); i++) {
+      batch.set(db.collection('votes').doc(`${e}_K${i}`), { voterKey: `K${i}`, electionId: e, sessionId: s, selections: [mid(s, 'P')] });
+    }
+    await batch.commit();
+  }
+  const res = await call('deleteSession', { sessionId: s }, superadminToken);
+  assert.equal(res.ok, true);
+  assert.equal(res.data.votes, 1200);
+  assert.equal((await db.collection('votes').where('sessionId', '==', s).get()).size, 0);
+  assert.equal((await db.collection('elections').where('sessionId', '==', s).get()).size, 0);
+  assert.equal((await db.collection('members').where('sessionId', '==', s).get()).size, 0);
+});
+
+test('compatibilidad con datos antiguos: censo y votos por nombre se leen como ids', async () => {
+  const s = await seedSession();
+  const e = `${s}_A`;
+  // Elección abierta con el formato antiguo (nombres) y un voto antiguo con nombres.
+  await addElection(s, e, 'Presidencia', { status: 'Abierta', eligibleNames: ['P', 'Q'] });
+  await db.collection('votes').doc(`${e}_${s}V2`).set({ voterKey: `${s}V2`, electionId: e, sessionId: s, selections: ['P'] });
+
+  // El votante envía un nombre antiguo y el servidor lo guarda como id.
+  assert.equal((await vote(s, e, 'V1', ['P'])).ok, true);
+  assert.deepEqual((await db.collection('votes').doc(`${e}_${s}V1`).get()).get('selections'), [mid(s, 'P')]);
+  assert.equal((await vote(s, e, 'V3', ['R'])).reason, 'CANDIDATE_NOT_ELIGIBLE');
+
+  // Al cerrar, el recuento junta ids y nombres antiguos y el resultado queda con ids.
+  assert.equal((await adminCall('closeElection', { sessionId: s, electionId: e })).ok, true);
+  const result = (await db.collection('elections').doc(e).get()).get('result');
+  assert.deepEqual(result.electedIds, [mid(s, 'P')]);
+  assert.deepEqual(result.tally[0], { id: mid(s, 'P'), votes: 2 });
 });

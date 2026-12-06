@@ -6,8 +6,8 @@ import {
   buildElectionResultSnapshot,
   findParentElection,
   findRootElection,
-  getCandidateNamesForElectionTally,
-  getExcludedNamesForElection,
+  getCandidateIdsForElectionTally,
+  getExcludedIdsForElection,
 } from './sessionElectedExclusions';
 import type {
   ElectionForExclusion,
@@ -27,6 +27,12 @@ export const ELECTION_REJECTIONS = {
   VOTER_NOT_PRESENT: 'VOTER_NOT_PRESENT',
   INVALID_SELECTIONS: 'INVALID_SELECTIONS',
   CANDIDATE_NOT_ELIGIBLE: 'CANDIDATE_NOT_ELIGIBLE',
+  /** El nuevo orden de elecciones no es una permutación válida. */
+  INVALID_ORDER: 'INVALID_ORDER',
+  /** Se intentó mover una elección abierta o cerrada. */
+  ORDER_LOCKED: 'ORDER_LOCKED',
+  /** El administrador no es el autor de la sesión (ni superadmin). */
+  SESSION_FORBIDDEN: 'SESSION_FORBIDDEN',
 } as const;
 export type ElectionRejection = (typeof ELECTION_REJECTIONS)[keyof typeof ELECTION_REJECTIONS];
 
@@ -47,12 +53,12 @@ export function isTiebreakElection(election: ElectionForExclusion, allElections:
 }
 
 /**
- * Censo elegible a fijar al abrir, quitando a quienes ya han salido elegidos en cualquier
+ * Censo elegible (ids) a fijar al abrir, quitando a quienes ya han salido elegidos en cualquier
  * elección cerrada de la sesión:
  * - elección ordinaria: miembros Presente con isEligible;
  * - desempate: los empatados que siguen siendo miembros con status Presente.
  */
-export function computeEligibleNamesAtOpen(
+export function computeEligibleIdsAtOpen(
   session: SessionView,
   electionId: string,
   votes: SessionVotesMap
@@ -61,18 +67,34 @@ export function computeEligibleNamesAtOpen(
   if (!election) return [];
   let base: string[];
   if (election.candidates && election.candidates.length > 0) {
-    const present = new Set(session.members.filter((m) => m.status === 'Presente').map((m) => m.name));
-    base = election.candidates.filter((n) => present.has(n));
+    const present = new Set(session.members.filter((m) => m.status === 'Presente').map((m) => m.id));
+    base = election.candidates.filter((id) => present.has(id));
   } else {
-    base = session.members.filter((m) => m.status === 'Presente' && m.isEligible).map((m) => m.name);
+    base = session.members.filter((m) => m.status === 'Presente' && m.isEligible).map((m) => m.id);
   }
-  const excluded = getExcludedNamesForElection(session, electionId, votes);
-  return [...new Set(base)].filter((n) => !excluded.has(n));
+  const excluded = getExcludedIdsForElection(session, electionId, votes);
+  return [...new Set(base)].filter((id) => !excluded.has(id));
+}
+
+/** Nombres de los ids dados, para fijarlos en la elección (los votantes no leen `members`). */
+export function namesForIds(members: MemberForElectionTally[], ids: string[]): { [memberId: string]: string } {
+  const byId = new Map(members.map((m) => [m.id, m.name]));
+  const out: { [memberId: string]: string } = {};
+  for (const id of ids) {
+    const name = byId.get(id);
+    if (name !== undefined) out[id] = name;
+  }
+  return out;
 }
 
 export type ElectionOpenPlan =
-  | { kind: 'open'; eligibleNames: string[] }
-  | { kind: 'resolved'; eligibleNames: string[]; result: ElectionResultSnapshot };
+  | { kind: 'open'; eligibleIds: string[]; candidateNames: { [memberId: string]: string } }
+  | {
+      kind: 'resolved';
+      eligibleIds: string[];
+      candidateNames: { [memberId: string]: string };
+      result: ElectionResultSnapshot;
+    };
 
 /**
  * Qué hacer al abrir. En un desempate, si tras filtrar (presentes y no elegidos) quedan tantos
@@ -86,40 +108,42 @@ export function planElectionOpen(
 ): ElectionOpenPlan | null {
   const election = session.elections[electionId];
   if (!election) return null;
-  const eligibleNames = computeEligibleNamesAtOpen(session, electionId, votes);
+  const eligibleIds = computeEligibleIdsAtOpen(session, electionId, votes);
+  const candidateNames = namesForIds(session.members, eligibleIds);
   const tiebreak = isTiebreakElection(election, Object.values(session.elections));
-  if (tiebreak && eligibleNames.length <= election.positionsToElect) {
+  if (tiebreak && eligibleIds.length <= election.positionsToElect) {
     return {
       kind: 'resolved',
-      eligibleNames,
+      eligibleIds,
+      candidateNames,
       result: {
-        electedNames: [...eligibleNames],
-        tiedNames: [],
+        electedIds: [...eligibleIds],
+        tiedIds: [],
         tiebreakerPositions: 0,
         tiedVoteCount: 0,
-        tally: eligibleNames.map((name) => ({ name, votes: 0 })),
+        tally: eligibleIds.map((id) => ({ id, votes: 0 })),
         ballotCount: 0,
         presentCount: session.members.filter((m) => m.status === 'Presente').length,
         resolvedWithoutVote: true,
       },
     };
   }
-  return { kind: 'open', eligibleNames };
+  return { kind: 'open', eligibleIds, candidateNames };
 }
 
-/** Candidatos votables ahora mismo: censo de la elección menos quienes ya han salido elegidos. */
-export function getAllowedCandidateNames(
+/** Candidatos (ids) votables ahora mismo: censo de la elección menos quienes ya han salido elegidos. */
+export function getAllowedCandidateIds(
   session: SessionView,
   electionId: string,
   votes: SessionVotesMap
 ): string[] {
   const election = session.elections[electionId];
   if (!election) return [];
-  const excluded = getExcludedNamesForElection(session, electionId, votes);
-  return getCandidateNamesForElectionTally(election, session.members).filter((n) => !excluded.has(n));
+  const excluded = getExcludedIdsForElection(session, electionId, votes);
+  return getCandidateIdsForElectionTally(election, session.members).filter((id) => !excluded.has(id));
 }
 
-/** Valida una papeleta. Devuelve el motivo de rechazo o null si es válida. */
+/** Valida una papeleta de ids de miembro. Devuelve el motivo de rechazo o null si es válida. */
 export function validateBallot(
   session: SessionView,
   electionId: string,
@@ -136,7 +160,7 @@ export function validateBallot(
     return ELECTION_REJECTIONS.INVALID_SELECTIONS;
   }
   if (new Set(selections).size !== selections.length) return ELECTION_REJECTIONS.INVALID_SELECTIONS;
-  const allowed = new Set(getAllowedCandidateNames(session, electionId, votes));
+  const allowed = new Set(getAllowedCandidateIds(session, electionId, votes));
   if ((selections as string[]).some((s) => !allowed.has(s))) return ELECTION_REJECTIONS.CANDIDATE_NOT_ELIGIBLE;
   return null;
 }
@@ -181,7 +205,9 @@ export function planElectionClose(
   if (!election || !election.id) return null;
   const result = buildElectionResultSnapshot(session, electionId, votes);
   if (!result) return null;
-  if (result.tiedNames.length === 0) return { result, tiebreaker: null };
+  if (result.tiedIds.length === 0) return { result, tiebreaker: null };
+  const nameOf = new Map(session.members.map((m) => [m.id, m.name]));
+  const tiedLabel = result.tiedIds.map((id) => nameOf.get(id) ?? id).join(', ');
 
   const round = (election.round ?? 0) + 1;
   return {
@@ -190,10 +216,10 @@ export function planElectionClose(
       id: tiebreakerDocId(election, Object.values(session.elections)),
       data: {
         name: tiebreakerElectionName(election.name),
-        description: `Votación de desempate para ${result.tiebreakerPositions} puesto(s). Candidatos: ${result.tiedNames.join(', ')}.`,
+        description: `Votación de desempate para ${result.tiebreakerPositions} puesto(s). Candidatos: ${tiedLabel}.`,
         positionsToElect: result.tiebreakerPositions,
         status: 'Prevista',
-        candidates: [...result.tiedNames],
+        candidates: [...result.tiedIds],
         parentElectionId: election.id,
         round,
         sessionId,

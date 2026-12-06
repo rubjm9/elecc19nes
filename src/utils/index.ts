@@ -20,7 +20,7 @@ export const isValidEmail = (email: string): boolean => {
 // Limpiar y validar lista de miembros
 export const parseMembersList = (membersList: string): { memberData: Array<{ name: string; email: string | null }>; duplicates: string[] } => {
   const names = new Set<string>();
-  let duplicates: string[] = [];
+  const duplicates: string[] = [];
   
   const memberData = membersList
     .split('\n')
@@ -90,11 +90,11 @@ export const validateVoteSelections = (selections: string[]): { isValid: boolean
 };
 
 export {
-  getCandidateNamesForElectionTally,
+  getCandidateIdsForElectionTally,
   getBallotBaseMembers,
   getElectionVoteArrays,
-  getElectedNamesForClosedElection,
-  getExcludedNamesForElection,
+  getElectedIdsForClosedElection,
+  getExcludedIdsForElection,
   findParentElection,
   findTiebreakerElection,
   findRootElection,

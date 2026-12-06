@@ -7,25 +7,29 @@ import type { ElectionResultSnapshot, RankedEntry } from './electionResults';
 
 /** Miembro mínimo para recuento y papeleta. */
 export interface MemberForElectionTally {
+  id: string;
   key: string;
   name: string;
   status: string;
   isEligible: boolean;
 }
 
-/** Elección mínima para exclusiones y recuento. */
+/** Elección mínima para exclusiones y recuento (ya normalizada a ids de miembro). */
 export interface ElectionForExclusion {
   id?: string;
   name: string;
   status: 'Abierta' | 'Cerrada' | 'Prevista';
+  /** Solo en desempates: ids de los empatados. */
   candidates?: string[];
   positionsToElect: number;
   /** Elección de la que este desempate es una ronda (enlace estable; los antiguos se enlazan por nombre). */
   parentElectionId?: string;
   /** Número de ronda de desempate (1 = primer desempate). */
   round?: number;
-  /** Censo elegible fijado al abrir la elección (ya sin personas elegidas en la sesión). */
-  eligibleNames?: string[];
+  /** Censo elegible fijado al abrir la elección (ids, ya sin personas elegidas en la sesión). */
+  eligibleIds?: string[];
+  /** Nombres de ese censo en el momento de abrir: los votantes no pueden leer `members`. */
+  candidateNames?: { [memberId: string]: string };
   /** Resultado fijado al cerrar la elección. */
   result?: ElectionResultSnapshot;
   createdAt?: { toMillis?: () => number };
@@ -34,35 +38,35 @@ export interface ElectionForExclusion {
 export type SessionVotesMap = { [voterKey: string]: { [electionId: string]: string[] } };
 
 /**
- * Nombres candidatos para recuento / exclusiones, alineado con la papeleta:
+ * Ids candidatos para recuento / exclusiones, alineado con la papeleta:
  * censo fijado al abrir; si no existe (elecciones antiguas), la lista explícita
  * del desempate o los miembros Presente con isEligible en este momento.
  */
-export function getCandidateNamesForElectionTally(
-  election: Pick<ElectionForExclusion, 'candidates' | 'eligibleNames'>,
+export function getCandidateIdsForElectionTally(
+  election: Pick<ElectionForExclusion, 'candidates' | 'eligibleIds'>,
   members: MemberForElectionTally[]
 ): string[] {
-  if (Array.isArray(election.eligibleNames)) {
-    return [...election.eligibleNames];
+  if (Array.isArray(election.eligibleIds)) {
+    return [...election.eligibleIds];
   }
   if (election.candidates && election.candidates.length > 0) {
     return [...election.candidates];
   }
   return members
     .filter((m) => m.status === 'Presente' && m.isEligible)
-    .map((m) => m.name);
+    .map((m) => m.id);
 }
 
 /** Misma base de miembros que la papeleta (sin filtrar por ya elegidos). */
 export function getBallotBaseMembers<T extends MemberForElectionTally>(
   members: T[],
-  election: Pick<ElectionForExclusion, 'candidates' | 'eligibleNames'>
+  election: Pick<ElectionForExclusion, 'candidates' | 'eligibleIds'>
 ): T[] {
-  if (Array.isArray(election.eligibleNames)) {
-    return members.filter((m) => election.eligibleNames!.includes(m.name));
+  if (Array.isArray(election.eligibleIds)) {
+    return members.filter((m) => election.eligibleIds!.includes(m.id));
   }
   if (election.candidates && election.candidates.length > 0) {
-    return members.filter((m) => election.candidates!.includes(m.name));
+    return members.filter((m) => election.candidates!.includes(m.id));
   }
   return members.filter((m) => m.status === 'Presente' && m.isEligible);
 }
@@ -126,11 +130,11 @@ export function getElectionVoteArrays(
 }
 
 /**
- * Nombres elegidos en una elección ya cerrada (incluye desempate cerrado si aplica).
+ * Ids elegidos en una elección ya cerrada (incluye desempate cerrado si aplica).
  * Si hay empate sin desempate cerrado, solo cuenta ganadores claros del padre.
  * Usa el resultado fijado al cierre; solo las elecciones antiguas sin `result` se recalculan.
  */
-export function getElectedNamesForClosedElection(
+export function getElectedIdsForClosedElection(
   election: ElectionForExclusion,
   votes: SessionVotesMap,
   sessionMembers: MemberForElectionTally[],
@@ -139,40 +143,40 @@ export function getElectedNamesForClosedElection(
 ): string[] {
   if (election.status !== 'Cerrada' || !election.id || depth > 10) return [];
 
-  let names: string[];
+  let ids: string[];
   let hasTie: boolean;
   if (election.result) {
-    names = [...election.result.electedNames];
-    hasTie = election.result.tiedNames.length > 0;
+    ids = [...election.result.electedIds];
+    hasTie = election.result.tiedIds.length > 0;
   } else {
-    const candidateNames = getCandidateNamesForElectionTally(election, sessionMembers);
+    const candidateIds = getCandidateIdsForElectionTally(election, sessionMembers);
     const electionVotes = getElectionVoteArrays(election.id, votes, sessionMembers);
-    const { sortedResults } = tallyElectionVotes(candidateNames, electionVotes);
+    const { sortedResults } = tallyElectionVotes(candidateIds, electionVotes);
     const { electedEntries, tiedCandidates } = computeTiebreakFromSorted(
       sortedResults,
       election.positionsToElect
     );
-    names = electedEntries.map(([n]) => n);
+    ids = electedEntries.map(([id]) => id);
     hasTie = tiedCandidates.length > 0;
   }
 
   if (hasTie) {
     const tb = findTiebreakerElection(election, allElections);
     if (tb && tb.status === 'Cerrada') {
-      names.push(...getElectedNamesForClosedElection(tb, votes, sessionMembers, allElections, depth + 1));
+      ids.push(...getElectedIdsForClosedElection(tb, votes, sessionMembers, allElections, depth + 1));
     }
   }
 
-  return names;
+  return ids;
 }
 
 /**
- * Personas que ya no son elegibles para la elección indicada: quienes han salido elegidos en
+ * Ids de personas que ya no son elegibles para la elección indicada: quienes han salido elegidos en
  * cualquier elección cerrada de la sesión (sea anterior o posterior en el orden), incluidas sus
  * rondas de desempate cerradas. Se ignora la propia cadena de la elección (ella y sus desempates).
  * Quien sale elegido sigue pudiendo votar; solo deja de poder ser votado.
  */
-export function getExcludedNamesForElection(
+export function getExcludedIdsForElection(
   session: {
     id?: string;
     elections: { [id: string]: ElectionForExclusion };
@@ -191,8 +195,8 @@ export function getExcludedNamesForElection(
     // Los desempates se cuentan a través de su elección original.
     if (findParentElection(el, allElections)) continue;
     if (el.id === currentRootId || el.status !== 'Cerrada') continue;
-    for (const n of getElectedNamesForClosedElection(el, votes, session.members, allElections)) {
-      excluded.add(n);
+    for (const id of getElectedIdsForClosedElection(el, votes, session.members, allElections)) {
+      excluded.add(id);
     }
   }
   return excluded;
@@ -213,22 +217,22 @@ export function buildElectionResultSnapshot(
 ): ElectionResultSnapshot | null {
   const election = session.elections[electionId];
   if (!election) return null;
-  const excluded = getExcludedNamesForElection(session, electionId, votes);
-  const candidateNames = getCandidateNamesForElectionTally(election, session.members).filter(
-    (n) => !excluded.has(n)
+  const excluded = getExcludedIdsForElection(session, electionId, votes);
+  const candidateIds = getCandidateIdsForElectionTally(election, session.members).filter(
+    (id) => !excluded.has(id)
   );
   const electionVotes = getElectionVoteArrays(electionId, votes, session.members);
-  const { sortedResults } = tallyElectionVotes(candidateNames, electionVotes);
+  const { sortedResults } = tallyElectionVotes(candidateIds, electionVotes);
   const { electedEntries, tiedCandidates, tiebreakerPositions, tiedVoteCount } = computeTiebreakFromSorted(
     sortedResults,
     election.positionsToElect
   );
   return {
-    electedNames: electedEntries.map(([n]) => n),
-    tiedNames: tiedCandidates,
+    electedIds: electedEntries.map(([id]) => id),
+    tiedIds: tiedCandidates,
     tiebreakerPositions,
     tiedVoteCount,
-    tally: sortedResults.map(([name, count]) => ({ name, votes: count })),
+    tally: sortedResults.map(([id, count]) => ({ id, votes: count })),
     ballotCount: electionVotes.length,
     presentCount: session.members.filter((m) => m.status === 'Presente').length,
   };
@@ -255,13 +259,13 @@ export function getElectionOutcome(
 ): ElectionOutcome {
   if (election.status === 'Cerrada' && election.result) {
     const r = election.result;
-    const sortedResults: RankedEntry[] = r.tally.map((t) => [t.name, t.votes]);
+    const sortedResults: RankedEntry[] = r.tally.map((t) => [t.id, t.votes]);
     const counts = new Map(sortedResults);
     return {
       sortedResults,
       maxVotes: sortedResults.length > 0 ? sortedResults[0][1] : 0,
-      electedEntries: r.electedNames.map((n) => [n, counts.get(n) ?? 0] as RankedEntry),
-      tiedCandidates: [...r.tiedNames],
+      electedEntries: r.electedIds.map((id) => [id, counts.get(id) ?? 0] as RankedEntry),
+      tiedCandidates: [...r.tiedIds],
       tiebreakerPositions: r.tiebreakerPositions,
       tiedVoteCount: r.tiedVoteCount,
       papeletasEmitidas: r.ballotCount,
@@ -270,8 +274,8 @@ export function getElectionOutcome(
     };
   }
   const electionVotes = getElectionVoteArrays(election.id, votes, members);
-  const candidateNames = getCandidateNamesForElectionTally(election, members);
-  const { sortedResults, maxVotes } = tallyElectionVotes(candidateNames, electionVotes);
+  const candidateIds = getCandidateIdsForElectionTally(election, members);
+  const { sortedResults, maxVotes } = tallyElectionVotes(candidateIds, electionVotes);
   const { electedEntries, tiedCandidates, tiebreakerPositions, tiedVoteCount } = computeTiebreakFromSorted(
     sortedResults,
     election.positionsToElect
@@ -296,13 +300,13 @@ export function voteSelectionsConflictWithExcluded(
   return selections.some((s) => s !== '' && excluded.has(s));
 }
 
-/** True si alguna selección coincide con un nombre ya elegido en elecciones anteriores de la sesión. */
+/** True si alguna selección coincide con alguien ya elegido en otras elecciones de la sesión. */
 export function voteSelectionsConflictWithPriorSessionElected(
-  session: Parameters<typeof getExcludedNamesForElection>[0],
+  session: Parameters<typeof getExcludedIdsForElection>[0],
   currentElectionId: string,
   votes: SessionVotesMap,
   selections: string[]
 ): boolean {
-  const excluded = getExcludedNamesForElection(session, currentElectionId, votes);
+  const excluded = getExcludedIdsForElection(session, currentElectionId, votes);
   return voteSelectionsConflictWithExcluded(selections, excluded);
 }
