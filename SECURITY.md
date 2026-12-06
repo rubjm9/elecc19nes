@@ -69,6 +69,14 @@ Reduce el abuso desde clientes que no son tu web. Ver [`MIGRATION.md`](MIGRATION
 - [ ] Restricciones de API configuradas
 - [ ] Alerta de GitHub cerrada
 
+## 📱 Equipos compartidos (un votante usa el móvil de otro)
+
+Cuando alguien cierra sesión y otra persona entra con su clave en el mismo navegador:
+
+- Cada login de votante hace `signOut` y crea un usuario anónimo **nuevo** (otro uid, sin claims); tras canjear la clave se renueva el token (`getIdTokenResult(true)`) y se comprueba que trae exactamente los claims de esa persona.
+- Los listeners de Firestore se cancelan al desmontar la pantalla y la caché local es la **de memoria** (por defecto): no se activa la persistencia en IndexedDB (lo vigila `src/firebase/noPersistence.test.ts`).
+- Auth se comparte entre pestañas: si otra pestaña cierra sesión o entra con otra clave, la pantalla anterior vuelve a la portada y no puede emitir votos con la identidad de la otra persona.
+
 ## 🆘 En Caso de Compromiso
 
 1. **Revoca TODAS las claves API inmediatamente**

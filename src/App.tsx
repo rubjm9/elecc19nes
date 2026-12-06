@@ -82,8 +82,9 @@ function AppContent() {
         if (!voter) return home;
         const open = (view: Page, id: string) => { setElectionId(id); setPage(view); };
         return (
-          // Una sola suscripción para toda la sesión del votante, aunque cambie de pantalla.
-          <SessionDataProvider sessionId={voter.sessionId} mode="voter" voterKey={voter.voterKey} ownVotes={ownVotes}>
+          // Una sola suscripción para toda la sesión del votante, aunque cambie de pantalla; con `key`, otra
+          // persona en el mismo navegador nunca hereda el estado del votante anterior.
+          <SessionDataProvider key={voter.voterKey} sessionId={voter.sessionId} mode="voter" voterKey={voter.voterKey} ownVotes={ownVotes}>
             {page === 'voterSession' && (
               <VoterSessionPage ownVotes={ownVotes} onVote={(id) => open('ballot', id)} onResults={(id) => open('voterResults', id)} onExit={logout} />
             )}

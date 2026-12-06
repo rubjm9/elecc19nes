@@ -8,6 +8,7 @@ import {
 import app from './config';
 import './appCheck';
 import { callRedeemVoterKey } from './functions';
+import { claimsMatchVoter } from '../utils/voterIdentity';
 
 export const auth = getAuth(app);
 
@@ -30,7 +31,14 @@ export interface AdminIdentity {
 export const AUTH_ERRORS = {
   NOT_ADMIN: 'NOT_ADMIN',
   INVALID_CREDENTIALS: 'INVALID_CREDENTIALS',
+  /** Otra pestaña cambió la sesión de Auth mientras se canjeaba la clave, o el token no trae los claims esperados. */
+  SESSION_SUPERSEDED: 'SESSION_SUPERSEDED',
 } as const;
+
+/** uid de la sesión de Auth actual (null si no hay). */
+export function currentAuthUid(): string | null {
+  return auth.currentUser?.uid ?? null;
+}
 
 /** Cierra cualquier sesión de Auth (votante o administrador). */
 export async function signOutAll(): Promise<void> {
@@ -66,26 +74,34 @@ export async function signInAdmin(email: string, password: string): Promise<Admi
 }
 
 export type VoterSignInResult =
-  | { accredited: true; sessionId: string; memberId: string; voterKey: string }
+  | { accredited: true; uid: string; sessionId: string; memberId: string; voterKey: string }
   | { accredited: false };
 
 /**
- * Acceso de votante: usuario anónimo nuevo + canje de la clave en el servidor, que asigna los
- * claims de votante. Se fuerza la renovación del token para que las reglas y las Functions los vean.
+ * Acceso de votante en un navegador que puede ser compartido (una persona cierra sesión y otra
+ * entra con su propia clave):
+ *  1. `signOutAll()` descarta la sesión anterior, con sus claims y su token;
+ *  2. `signInAnonymously()` crea un usuario NUEVO (otro uid) sin claims heredados;
+ *  3. el servidor canjea la clave y asigna los claims a ese uid;
+ *  4. se fuerza la renovación del token y se comprueba que trae exactamente los claims del
+ *     votante, para que las reglas y las Functions lo vean; si no, se cierra la sesión.
  */
 export async function signInVoter(key: string): Promise<VoterSignInResult> {
   await signOutAll();
   const cred = await signInAnonymously(auth);
   const res = await callRedeemVoterKey({ key });
+  // Si otra pestaña cambió la sesión de Auth mientras se canjeaba la clave, este login ya no vale.
+  if (auth.currentUser?.uid !== cred.user.uid) throw new Error(AUTH_ERRORS.SESSION_SUPERSEDED);
   if (!res.data.accredited || !res.data.sessionId || !res.data.memberId || !res.data.voterKey) {
     await signOut(auth);
     return { accredited: false };
   }
-  await cred.user.getIdToken(true);
-  return {
-    accredited: true,
-    sessionId: res.data.sessionId,
-    memberId: res.data.memberId,
-    voterKey: res.data.voterKey,
-  };
+  const voter = { sessionId: res.data.sessionId, memberId: res.data.memberId, voterKey: res.data.voterKey };
+  const token = await cred.user.getIdTokenResult(true);
+  if (auth.currentUser?.uid !== cred.user.uid) throw new Error(AUTH_ERRORS.SESSION_SUPERSEDED);
+  if (!claimsMatchVoter(token.claims, voter)) {
+    await signOut(auth);
+    throw new Error(AUTH_ERRORS.SESSION_SUPERSEDED);
+  }
+  return { accredited: true, uid: cred.user.uid, ...voter };
 }
