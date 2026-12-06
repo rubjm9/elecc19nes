@@ -23,7 +23,9 @@ import {
   tiebreakerElectionName,
 } from './utils/electionResults';
 import { VoterSessionView } from './components/VoterSessionView';
-import { ConfirmDeleteModal, Modal, NavigationButton } from './components/ui';
+import { ConfirmDeleteModal, Modal, NavigationButton, NineStar, CodeInput, Sheet } from './components/ui';
+import { AppShell } from './components/AppShell';
+import { gsap, useGSAP, prefersReducedMotion } from './lib/motion';
 import type { 
   FirestoreAdmin, 
   FirestoreMember, 
@@ -861,9 +863,9 @@ export default function App() {
     // Mostrar pantalla de carga durante la inicialización
     if (initializing) {
       return (
-        <div className="text-center p-8 bg-white rounded-lg shadow-xl border border-slate-200">
-          <div className="animate-spin rounded-full h-16 w-16 border-b-2 border-cyan-500 mx-auto mb-4"></div>
-          <h2 className="text-xl font-bold text-slate-800 mb-2">Inicializando aplicación...</h2>
+        <div className="card-surface p-8 text-center">
+          <div className="mx-auto mb-4 grid h-16 w-16 place-items-center text-cyan-900"><span className="animate-spin"><NineStar size={56} strokeWidth={3} /></span></div>
+          <h2 className="text-xl font-extrabold text-cyan-900 mb-1">Preparando la sala</h2>
           <p className="text-slate-500">Conectando con Firebase</p>
         </div>
       );
@@ -919,94 +921,48 @@ export default function App() {
     }
   };
 
-  return ( <> <style>{`@import url('https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,700;9..40,900&display=swap');
-
-    @keyframes gradientShift {
-      0% {
-        background-position: 0% 50%;
-      }
-      50% {
-        background-position: 100% 50%;
-      }
-      100% {
-        background-position: 0% 50%;
-      }
-    }
-
-    .animated-gradient {
-      background: linear-gradient(135deg,rgb(213, 252, 254) 0%,rgb(244, 253, 253) 50%,rgb(187, 247, 252) 100%);
-      background-size: 200% 200%;
-      animation: gradientShift 12s ease-in-out infinite;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .animated-gradient {
-        animation: none;
-      }
-    }
-  `}</style> <div className="min-h-screen min-[height:100dvh] animated-gradient flex flex-col font-sans pb-[env(safe-area-inset-bottom)]" style={{ fontFamily: "'DM Sans', sans-serif" }}> 
-    {/* Contenido principal centrado con H1 integrado */}
-    <div className="flex-1 flex flex-col items-center justify-center p-4">
-      {/* H1 integrado en el contenido principal */}
-      <h1 
-        onClick={() => setPage('home')} 
-        className="text-3xl md:text-4xl tracking-wider text-cyan-600 cursor-pointer hover:text-cyan-700 transition-colors mb-1 text-center max-w-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2 rounded" 
-        style={{fontWeight: 900}}
-        title="Haz clic para volver a la portada"
-        aria-label="Volver a la portada"
-      >
-        65 Convención Nacional de los Bahá'ís de España
-      </h1>
-      <p className="text-slate-600 text-lg mb-6 text-center">Elección de oficiales de la mesa</p>
-      
-      {/* Contenido de la página: más ancho en desktop para vistas de administración */}
-      <div className={`w-full max-w-md ${page === 'sessionManagement' ? 'md:max-w-5xl' : ['adminDashboard', 'superAdminPanel'].includes(page) ? 'md:max-w-2xl' : ''}`}>
-        {renderPage()}
-      </div>
-    </div>
-  </div> </> );
+  return (
+    <AppShell page={page} onHome={() => setPage('home')} ready={!initializing}>
+      {renderPage()}
+    </AppShell>
+  );
 }
 
 // --- Componentes de Página ---
 function HomePage({ onLogin, onAdminClick, error, loading = false }: HomePageProps) {
   const [key, setKey] = useState<string>('');
+  const errRef = useRef<HTMLDivElement>(null);
   const handleSubmit = (e: React.FormEvent) => { e.preventDefault(); if (key && !loading) onLogin(key); };
-  return ( 
-    <div className="text-center"> 
-      <div className="bg-white rounded-2xl shadow-xl p-8 space-y-6">
-        <h2 className="text-2xl font-bold text-slate-800 mb-2">Acceso de votantes</h2>
-        <p className="text-slate-500 mb-8">Introduce tu clave de sesión para participar</p> 
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4"> 
-          <input 
-            type="text" 
-            value={key} 
-            onChange={(e) => setKey(e.target.value.toUpperCase())} 
-            maxLength={5} 
-            className="bg-slate-50 border-2 border-slate-300 rounded-lg text-center text-2xl p-4 tracking-[0.5em] uppercase focus:outline-none focus:border-cyan-500 focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" 
-            placeholder="_ _ _ _ _"
-            disabled={loading}
-          /> 
-          <button 
-            type="submit" 
-            className="bg-gradient-to-r from-cyan-500 to-cyan-600 hover:from-cyan-600 hover:to-cyan-700 text-white font-bold py-3 rounded-lg transition-all transform hover:scale-105 motion-reduce:transform-none shadow-md disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2"
-            disabled={loading}
-          >
-            {loading ? (
-              <div className="flex items-center justify-center gap-2">
-                <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></div>
-                Conectando...
-              </div>
-            ) : (
-              'Acceder a la sesión'
-            )}
-          </button> 
-        </form> 
-        {error && <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-3"><p className="text-red-600 text-sm text-center">{error}</p></div>} 
-        <div className="mt-12">
-          <button type="button" onClick={() => !loading && onAdminClick()} className="text-slate-500 hover:text-cyan-600 text-sm bg-transparent border-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2 rounded">
-            Acceso administrador
-          </button>
-        </div> 
-      </div> 
+
+  // El mensaje de error entra con un pequeño temblor para indicar "inténtalo de nuevo"
+  useGSAP(() => {
+    if (!error || !errRef.current || prefersReducedMotion()) return;
+    gsap.fromTo(errRef.current, { x: -10, opacity: 0 }, { x: 0, opacity: 1, duration: 0.7, ease: 'elastic.out(1, 0.35)' });
+  }, { dependencies: [error] });
+
+  return (
+    <div className="card-surface p-6 sm:p-7" data-reveal>
+      <h2 className="text-2xl font-extrabold text-cyan-900">Acceso de votantes</h2>
+      <p className="mt-1 mb-6 text-slate-500">Introduce la clave de 5 caracteres que has recibido.</p>
+      <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+        <CodeInput value={key} onChange={setKey} disabled={loading} invalid={Boolean(error)} />
+        <button type="submit" className="btn-primary w-full" disabled={loading || key.length === 0}>
+          {loading ? (
+            <span className="flex items-center justify-center gap-2">
+              <span className="animate-spin rounded-full h-5 w-5 border-2 border-white border-t-transparent" />
+              Conectando…
+            </span>
+          ) : (
+            'Entrar a la sesión'
+          )}
+        </button>
+      </form>
+      {error && <div ref={errRef} role="alert" className="mt-4 rounded-2xl bg-rose-50 border border-rose-200 p-3"><p className="text-rose-700 text-sm text-center font-medium">{error}</p></div>}
+      <div className="mt-6 pt-5 border-t border-cyan-900/10 text-center">
+        <button type="button" onClick={() => !loading && onAdminClick()} className="btn-soft text-sm">
+          Acceso administrador
+        </button>
+      </div>
     </div>
   );
 }
@@ -1025,38 +981,38 @@ function AdminLogin({ onLogin, onBack, error, loading = false }: AdminLoginProps
   
   const handleSubmit = (e: React.FormEvent) => { e.preventDefault(); if (!loading) onLogin(username, password); };
   return ( 
-    <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200"> 
+    <div className="card-surface p-5 sm:p-6" data-reveal> 
       <NavigationButton onClick={() => !loading && onBack()} variant="back" className="mb-4" disabled={loading}>
         Volver
       </NavigationButton> 
-      <h2 className="text-2xl font-bold mb-6 text-center text-cyan-700">Acceso administrador</h2> 
+      <h2 className="text-2xl font-extrabold mb-6 text-cyan-900">Acceso administrador</h2> 
       <form onSubmit={handleSubmit} className="flex flex-col gap-4"> 
         <div className="relative">
-          <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400"><UserIcon /></span>
+          <span className="absolute inset-y-0 left-0 flex items-center pl-4 text-slate-400 pointer-events-none"><UserIcon /></span>
           <input 
             ref={usernameInputRef}
             type="text" 
             value={username} 
             onChange={(e) => setUsername(e.target.value)} 
-            className="w-full bg-slate-50 border border-slate-300 rounded-lg p-3 pl-12 focus:outline-none focus:border-cyan-500 focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" 
+            className="w-full p-3 pl-12" 
             placeholder="Usuario"
             disabled={loading}
           />
         </div> 
         <div className="relative">
-          <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400"><LockIcon /></span>
+          <span className="absolute inset-y-0 left-0 flex items-center pl-4 text-slate-400 pointer-events-none"><LockIcon /></span>
           <input 
             type="password" 
             value={password} 
             onChange={(e) => setPassword(e.target.value)} 
-            className="w-full bg-slate-50 border border-slate-300 rounded-lg p-3 pl-12 focus:outline-none focus:border-cyan-500 focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" 
+            className="w-full p-3 pl-12" 
             placeholder="Contraseña"
             disabled={loading}
           />
         </div> 
         <button 
           type="submit" 
-          className="mt-2 bg-gradient-to-r from-cyan-500 to-cyan-600 hover:from-cyan-600 hover:to-cyan-700 text-white font-bold py-3 rounded-lg transition-all transform hover:scale-105 motion-reduce:transform-none shadow-md disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2"
+          className="mt-2 btn-primary"
           disabled={loading}
         >
           {loading ? (
@@ -1069,7 +1025,7 @@ function AdminLogin({ onLogin, onBack, error, loading = false }: AdminLoginProps
           )}
         </button> 
       </form> 
-      {error && <div role="alert"><p className="text-red-500 mt-4 text-center">{error}</p></div>} 
+      {error && <div role="alert" className="mt-4 rounded-2xl bg-rose-50 border border-rose-200 p-3"><p className="text-rose-700 text-sm text-center font-medium">{error}</p></div>} 
       {import.meta.env.DEV && (
         <div className="text-xs text-slate-400 mt-4 text-center">
           <p>Users: admin (pass: 1234), superadmin (pass: super)</p>
@@ -1093,7 +1049,7 @@ function AdminDashboard({ user, db, onManageSession, onCreateSession, onManageAd
             <form onSubmit={handleCreate} className="space-y-4">
                 <input type="text" placeholder="Nombre de la sesión" value={sessionName} onChange={e => setSessionName(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-2 rounded-lg" required />
                 <textarea placeholder="Lista de miembros (Nombre, email@opcional.com) Agrega una única persona por línea." value={membersList} onChange={e => setMembersList(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-2 rounded-lg" rows={5} required></textarea>
-                <div className="flex gap-3"><button type="button" onClick={() => setShowCreate(false)} className="bg-slate-200 hover:bg-slate-300 font-bold py-2 px-4 rounded-lg flex-1">Cancelar</button><button type="submit" className="bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-2 px-4 rounded-lg flex-1">Crear</button></div>
+                <div className="flex gap-3"><button type="button" onClick={() => setShowCreate(false)} className="btn-soft flex-1">Cancelar</button><button type="submit" className="btn-primary flex-1">Crear</button></div>
             </form>
         </Modal>
         {onDeleteSession && deleteTarget && (
@@ -1105,15 +1061,15 @@ function AdminDashboard({ user, db, onManageSession, onCreateSession, onManageAd
             message={`¿Eliminar la sesión "${deleteTarget.name}"? Esta acción no se puede deshacer.`}
           />
         )}
-        <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full"> 
-            <div className="flex justify-between items-center mb-6"><h2 className="text-2xl font-bold text-cyan-700">Panel de administración</h2><NavigationButton onClick={onLogout} variant="exit">Cerrar sesión</NavigationButton></div> 
+        <div className="card-surface p-5 sm:p-6 w-full"> 
+            <div className="flex justify-between items-center mb-6"><h2 className="text-2xl font-extrabold text-cyan-900">Panel de administración</h2><NavigationButton onClick={onLogout} variant="exit">Cerrar sesión</NavigationButton></div> 
             <p className="text-slate-500 mb-6 -mt-4"><strong>¡Bienvenido, {user.name}!</strong> Para crear elecciones primero debes crear una sesión de votaciones, en la cual podrás añadir votantes y elecciones.</p> 
             <div className="flex flex-col sm:flex-row gap-4 mb-6">
-                <button onClick={() => setShowCreate(true)} className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-cyan-500 to-cyan-600 hover:from-cyan-600 hover:to-cyan-700 text-white font-bold py-3 rounded-lg shadow-md"><PlusIcon /> Nueva sesión</button> 
-                {user.role === 'superadmin' && <button onClick={onManageAdmins} className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-slate-600 to-slate-700 hover:from-slate-700 hover:to-slate-800 text-white font-bold py-3 rounded-lg shadow-md"><UsersIcon /> Gestionar admins</button>}
+                <button onClick={() => setShowCreate(true)} className="w-full flex items-center justify-center gap-2 btn-primary"><PlusIcon /> Nueva sesión</button> 
+                {user.role === 'superadmin' && <button onClick={onManageAdmins} className="w-full flex items-center justify-center gap-2 btn-soft"><UsersIcon /> Gestionar admins</button>}
             </div>
             <h3 className="text-lg font-semibold text-slate-700 border-b border-slate-200 pb-2 mb-4">Sesiones de votación</h3> 
-            <div className="space-y-4 max-h-96 scroll-list"> {userSessions.length > 0 ? userSessions.map(session => ( <div key={session.id} className="bg-slate-50 border border-slate-200 p-4 rounded-lg"> <div className="flex justify-between items-start gap-3"> <div className="min-w-0"><h4 className="font-bold text-slate-800">{session.name}</h4><p className="text-sm text-slate-500">{session.members.length} miembros</p></div> <div className="flex items-center gap-2 shrink-0"> <button onClick={() => session.id && onManageSession(session.id)} className="bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold py-2 px-4 rounded-lg text-sm">Gestionar</button> {onDeleteSession && session.id && <button type="button" onClick={(e) => { e.stopPropagation(); setDeleteTarget({ id: session.id!, name: session.name }); }} className="min-w-[44px] min-h-[44px] p-2 flex items-center justify-center rounded-lg text-red-600 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" aria-label="Eliminar sesión" title="Eliminar"><TrashIcon /></button>} </div> </div> </div> )) : <p className="text-slate-500 text-center py-4">No has creado ninguna sesión.</p>} </div> 
+            <div className="space-y-4 max-h-96 scroll-list"> {userSessions.length > 0 ? userSessions.map(session => ( <div key={session.id} className="bg-slate-50 border border-slate-200 p-4 rounded-lg"> <div className="flex justify-between items-start gap-3"> <div className="min-w-0"><h4 className="font-bold text-slate-800">{session.name}</h4><p className="text-sm text-slate-500">{session.members.length} miembros</p></div> <div className="flex items-center gap-2 shrink-0"> <button onClick={() => session.id && onManageSession(session.id)} className="btn-soft text-sm">Gestionar</button> {onDeleteSession && session.id && <button type="button" onClick={(e) => { e.stopPropagation(); setDeleteTarget({ id: session.id!, name: session.name }); }} className="min-w-[44px] min-h-[44px] p-2 flex items-center justify-center rounded-lg text-red-600 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" aria-label="Eliminar sesión" title="Eliminar"><TrashIcon /></button>} </div> </div> </div> )) : <p className="text-slate-500 text-center py-4">No has creado ninguna sesión.</p>} </div> 
         </div>
     </> );
 }
@@ -1199,7 +1155,7 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
 
     if (!session) {
         return (
-            <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full">
+            <div className="card-surface p-5 sm:p-6 w-full">
                 <div className="text-center py-8">
                     <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-cyan-500 mx-auto mb-4"></div>
                     <p className="text-slate-500">Cargando sesión...</p>
@@ -1217,7 +1173,7 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
     const downloadMemberList = () => { if (!isXlsxLoaded) { alert("La librería de exportación no está lista."); return; } const lib = (window as any).XLSX; if (!lib) { alert("La librería de exportación no está lista."); return; } const data = session.members.map(({ name, key, email }) => ({ Nombre: name, Clave: key, Email: email || '' })); const ws = lib.utils.json_to_sheet(data); const wb = lib.utils.book_new(); lib.utils.book_append_sheet(wb, ws, "Miembros"); lib.writeFile(wb, `miembros_${session.name.replace(/ /g, '_')}.xlsx`); };
     const openCloseModal = (election: Election) => { setElectionToManage(election); setCloseModalOpen(true); };
 
-    const TabButton = ({ tabName, label }: { tabName: string; label: string }) => ( <button type="button" role="tab" id={`tab-${tabName}`} aria-selected={activeTab === tabName} tabIndex={activeTab === tabName ? 0 : -1} onClick={() => setActiveTab(tabName)} className={`py-2 px-4 text-sm font-bold rounded-t-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2 ${activeTab === tabName ? 'bg-white border-b-0 border border-slate-200' : 'bg-slate-100 border border-slate-200'}`}> {label} </button> );
+    const TabButton = ({ tabName, label }: { tabName: string; label: string }) => ( <button type="button" role="tab" id={`tab-${tabName}`} aria-selected={activeTab === tabName} tabIndex={activeTab === tabName ? 0 : -1} onClick={() => setActiveTab(tabName)} className={`min-h-11 rounded-xl px-4 text-sm font-bold transition-all ${activeTab === tabName ? 'bg-white text-cyan-900 shadow-md' : 'text-slate-600 hover:text-cyan-900'}`}> {label} </button> );
 
     const accreditedVoters = session.members
         .filter((m: Member) => m.status === 'Presente')
@@ -1280,7 +1236,7 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
         <Modal isOpen={isCloseModalOpen} onClose={() => setCloseModalOpen(false)} title="Confirmar cierre">
             <p className="text-slate-600 mb-4">¿Estás seguro? Una vez cerrada no podrá votar nadie más.</p>
             {pendingVoters > 0 && <p className="font-bold text-orange-600 mb-4">Atención: Todavía {pendingVoters === 1 ? 'falta 1 persona' : `faltan ${pendingVoters} personas`} por votar.</p>}
-            <div className="flex justify-end gap-3 mt-4"> <button onClick={() => setCloseModalOpen(false)} className="bg-slate-200 hover:bg-slate-300 font-bold py-2 px-4 rounded-lg">Cancelar</button> <button onClick={() => { if (electionToManage) onChangeElectionStatus(session.id!, electionToManage.id!, 'Cerrada'); setCloseModalOpen(false); }} className="bg-red-500 hover:bg-red-600 text-white font-bold py-2 px-4 rounded-lg">Cerrar elección</button> </div>
+            <div className="flex justify-end gap-3 mt-4"> <button onClick={() => setCloseModalOpen(false)} className="btn-soft">Cancelar</button> <button onClick={() => { if (electionToManage) onChangeElectionStatus(session.id!, electionToManage.id!, 'Cerrada'); setCloseModalOpen(false); }} className="bg-red-500 hover:bg-red-600 text-white font-bold py-2 px-4 rounded-lg">Cerrar elección</button> </div>
         </Modal>
         {deleteTarget && (user?.role === 'superadmin') && (
           <ConfirmDeleteModal
@@ -1300,8 +1256,8 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
             <form onSubmit={handleAddMembers} className="space-y-4">
                 <textarea value={newMembersList} onChange={e => setNewMembersList(e.target.value)} rows={6} className="w-full bg-slate-50 border border-slate-200 p-2 rounded-lg" placeholder="Nombre, email@opcional.com - Una persona por línea"></textarea>
                 <div className="flex justify-end gap-3">
-                    <button type="button" onClick={() => setShowAddMembersModal(false)} className="bg-slate-200 hover:bg-slate-300 font-bold py-2 px-4 rounded-lg">Cancelar</button>
-                    <button type="submit" className="bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-2 px-4 rounded-lg">Añadir</button>
+                    <button type="button" onClick={() => setShowAddMembersModal(false)} className="btn-soft">Cancelar</button>
+                    <button type="submit" className="btn-primary">Añadir</button>
                 </div>
             </form>
         </Modal>
@@ -1310,13 +1266,13 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
                 <input type="text" placeholder="Nombre de la elección" value={newElection.name} onChange={e => setNewElection({...newElection, name: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-lg" required/>
                 <textarea placeholder="Descripción / Instrucciones" value={newElection.description} onChange={e => setNewElection({...newElection, description: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-lg" rows={3}></textarea>
                 <input type="number" placeholder="Puestos a elegir" value={newElection.positionsToElect} onChange={e => setNewElection({...newElection, positionsToElect: parseInt(e.target.value)})} className="w-full bg-slate-50 border p-2 rounded-lg" min="1" required/>
-                <div className="flex justify-end gap-3"><button type="button" onClick={() => setShowCreateElection(false)} className="bg-slate-200 hover:bg-slate-300 font-bold py-2 px-4 rounded-lg">Cancelar</button><button type="submit" className="bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-2 px-4 rounded-lg">Crear</button></div>
+                <div className="flex justify-end gap-3"><button type="button" onClick={() => setShowCreateElection(false)} className="btn-soft">Cancelar</button><button type="submit" className="btn-primary">Crear</button></div>
             </form>
         </Modal>
-        <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full">
+        <div className="card-surface p-5 sm:p-6 w-full">
             <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver al panel</NavigationButton>
-            <h2 className="text-2xl font-bold text-cyan-700 mb-4">{session.name}</h2>
-            <div role="tablist" className={`border-b border-slate-200 mb-4 flex gap-2 md:hidden ${electionDetail ? 'hidden' : ''}`} aria-label="Secciones de gestión"> <TabButton tabName="acreditacion" label="Acreditación" /> <TabButton tabName="elecciones" label="Elecciones" /> </div>
+            <h2 className="text-2xl font-extrabold text-cyan-900 mb-4">{session.name}</h2>
+            <div role="tablist" className={`mb-4 grid grid-cols-2 gap-1 rounded-2xl bg-cyan-900/8 p-1 md:hidden ${electionDetail ? 'hidden' : ''}`} aria-label="Secciones de gestión"> <TabButton tabName="acreditacion" label="Acreditación" /> <TabButton tabName="elecciones" label="Elecciones" /> </div>
 
             {/* Móvil: con panel abierto solo se muestra el contenido del panel */}
             {electionDetail && (
@@ -1363,7 +1319,7 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
                     </div>
                     {resultsData.tiedCandidates.length > 0 && !resultsData.tiebreakerElection && (
                       <div className="my-4">
-                        <button type="button" onClick={createPanelTiebreaker} className="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold py-2 rounded-lg">Crear votación de desempate</button>
+                        <button type="button" onClick={createPanelTiebreaker} className="btn-soft w-full !bg-amber-400 !text-cyan-950 hover:!bg-amber-300">Crear votación de desempate</button>
                       </div>
                     )}
                     <div className="space-y-3">
@@ -1387,8 +1343,8 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
                   <input type="text" placeholder="Buscar miembro..." value={filter} onChange={e => setFilter(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-2 rounded-lg mb-4"/>
                   <div className="space-y-2 flex-1 min-h-[12rem] max-h-96 scroll-list pr-2 mb-4"> {filteredMembers.map(member => ( <div key={member.id} className="bg-slate-100 p-2 rounded-lg flex items-center justify-between gap-2"> <div className="min-w-0"><p className="font-semibold">{member.name}</p><p className={`text-sm ${member.status === 'Presente' ? 'text-green-600' : 'text-slate-500'}`}>{member.status === 'Invitado' ? 'Ausente' : member.status}</p></div> <div className="flex items-center gap-2 shrink-0"> {member.status === 'Invitado' ? <button onClick={() => session.id && member.id && onAccredit(session.id, member.id)} className="bg-green-500 hover:bg-green-600 text-white text-sm font-bold min-h-[44px] py-2 px-4 rounded-lg">Acreditar</button> : <div className="flex items-center gap-2"><span className="font-mono bg-slate-200 px-2 py-1 rounded text-sm">{member.key}</span><button type="button" onClick={() => session.id && member.id && onUnaccredit(session.id, member.id)} className="min-w-[44px] min-h-[44px] p-2 flex items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" title="Desacreditar" aria-label="Desacreditar"><DoorIcon /></button></div>} {user?.role === 'superadmin' && onDeleteMember && <button type="button" onClick={(e) => { e.stopPropagation(); setDeleteTarget({ type: 'member', id: member.id!, name: member.name }); }} className="min-w-[44px] min-h-[44px] p-2 flex items-center justify-center rounded-lg text-red-600 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" aria-label="Eliminar elector" title="Eliminar"><TrashIcon /></button>} </div> </div> ))} </div>
                   <div className="flex justify-between items-center gap-4 flex-shrink-0">
-                    <button type="button" onClick={() => setShowAddMembersModal(true)} className="flex items-center justify-center gap-2 bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-2 px-4 rounded-lg shadow"><PlusIcon /> Añadir</button>
-                    <button type="button" onClick={downloadMemberList} disabled={!isXlsxLoaded} className="flex items-center justify-center gap-2 bg-slate-500 hover:bg-slate-600 text-white font-bold py-2 px-4 rounded-lg shadow disabled:opacity-50"><DownloadIcon /> Descargar lista</button>
+                    <button type="button" onClick={() => setShowAddMembersModal(true)} className="flex items-center justify-center gap-2 btn-primary"><PlusIcon /> Añadir</button>
+                    <button type="button" onClick={downloadMemberList} disabled={!isXlsxLoaded} className="flex items-center justify-center gap-2 btn-soft"><DownloadIcon /> Descargar lista</button>
                   </div>
                 </div>
                 <div role="tabpanel" id="panel-elecciones" aria-labelledby="tab-elecciones" className={activeTab === 'elecciones' ? 'block' : 'hidden'}>
@@ -1404,7 +1360,7 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
                      {election.status === 'Abierta' && <div className="mt-2"> <div className="flex justify-between text-sm text-slate-500 mb-1"><span>Participación</span><span>{votesCount} / {totalPapeletas}</span></div> <div className="w-full bg-slate-200 rounded-full h-2.5"><div className="bg-cyan-500 h-2.5 rounded-full transition-[width] duration-300 ease-out motion-reduce:duration-0" style={{ width: `${progress}%` }} /></div> </div>}
                      <div className="flex justify-between items-center mt-2"> <span className={`text-xs font-semibold px-2 py-1 rounded-full ${ election.status === 'Abierta' ? 'bg-green-100 text-green-800' : election.status === 'Cerrada' ? 'bg-red-100 text-red-800' : 'bg-yellow-100 text-yellow-800' }`}>{election.status}</span> <div className="flex gap-2"> {election.status === 'Prevista' && <button onClick={() => session.id && election.id && onChangeElectionStatus(session.id, election.id, 'Abierta')} className="bg-green-500 hover:bg-green-600 text-white text-sm font-bold min-h-[44px] py-2 px-4 rounded-lg">Abrir</button>} {election.status === 'Abierta' && <button onClick={() => setElectionDetail({ election, view: 'progress' })} className="bg-slate-500 hover:bg-slate-600 text-white text-sm font-bold min-h-[44px] py-2 px-4 rounded-lg">Gestionar</button>} {election.status === 'Abierta' && <button onClick={() => openCloseModal(election)} className="bg-red-500 hover:bg-red-600 text-white text-sm font-bold min-h-[44px] py-2 px-4 rounded-lg">Cerrar</button>} {election.status === 'Cerrada' && election.id && <button onClick={() => setElectionDetail({ election, view: 'results' })} className="bg-blue-500 hover:bg-blue-600 text-white text-sm font-bold min-h-[44px] py-2 px-4 rounded-lg">Resultados</button>} </div> </div> </div>
                     );})} </div>
-                  <button onClick={() => setShowCreateElection(true)} className="w-full mt-4 flex items-center justify-center gap-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold py-2 rounded-lg"><PlusIcon /> Añadir elección</button>
+                  <button onClick={() => setShowCreateElection(true)} className="w-full mt-4 flex items-center justify-center gap-2 btn-soft"><PlusIcon /> Añadir elección</button>
                 </div>
               </div>
             )}
@@ -1421,8 +1377,8 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
                     <input type="text" placeholder="Buscar..." value={filter} onChange={e => setFilter(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-2 rounded-lg mb-2 text-sm" />
                     <div className="space-y-2 flex-1 min-h-0 overflow-y-auto scroll-list pr-1"> {filteredMembers.map(member => ( <div key={member.id} className="bg-slate-100 p-2 rounded-lg flex items-center justify-between gap-1 shrink-0"> <div className="min-w-0 flex-1"><p className="font-semibold text-sm truncate">{member.name}</p><p className={`text-xs ${member.status === 'Presente' ? 'text-green-600' : 'text-slate-500'}`}>{member.status === 'Invitado' ? 'Ausente' : member.status}</p></div> <div className="flex items-center gap-1 shrink-0"> {member.status === 'Invitado' ? <button onClick={() => session.id && member.id && onAccredit(session.id, member.id)} className="shrink-0 bg-green-500 hover:bg-green-600 text-white text-xs font-bold py-1 px-2 rounded">Acreditar</button> : <div className="flex items-center gap-1 shrink-0"><span className="font-mono bg-slate-200 px-1 py-0.5 rounded text-xs truncate max-w-[4rem]" title={member.key}>{member.key}</span><button type="button" onClick={() => session.id && member.id && onUnaccredit(session.id, member.id)} className="min-w-[36px] min-h-[36px] p-1 flex items-center justify-center rounded text-slate-600 hover:bg-slate-100" title="Desacreditar" aria-label="Desacreditar"><DoorIcon /></button></div>} {user?.role === 'superadmin' && onDeleteMember && <button type="button" onClick={(e) => { e.stopPropagation(); setDeleteTarget({ type: 'member', id: member.id!, name: member.name }); }} className="min-w-[36px] min-h-[36px] p-1 flex items-center justify-center rounded text-red-600 hover:bg-red-100" aria-label="Eliminar" title="Eliminar"><TrashIcon /></button>} </div> </div> ))} </div>
                     <div className="flex gap-2 flex-shrink-0 mt-2">
-                      <button type="button" onClick={() => setShowAddMembersModal(true)} className="flex-1 flex items-center justify-center gap-1 bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-1.5 px-2 rounded-lg text-sm"><PlusIcon /></button>
-                      <button type="button" onClick={downloadMemberList} disabled={!isXlsxLoaded} className="flex-1 flex items-center justify-center gap-1 bg-slate-500 hover:bg-slate-600 text-white font-bold py-1.5 px-2 rounded-lg text-sm disabled:opacity-50"><DownloadIcon /></button>
+                      <button type="button" onClick={() => setShowAddMembersModal(true)} className="flex-1 flex items-center justify-center gap-1 btn-primary text-sm"><PlusIcon /></button>
+                      <button type="button" onClick={downloadMemberList} disabled={!isXlsxLoaded} className="flex-1 flex items-center justify-center gap-1 btn-soft text-sm"><DownloadIcon /></button>
                     </div>
                   </>
                 ) : (
@@ -1431,8 +1387,8 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
                     <input type="text" placeholder="Buscar miembro..." value={filter} onChange={e => setFilter(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-2 rounded-lg mb-4"/>
                     <div className="space-y-2 flex-1 min-h-[20rem] max-h-96 scroll-list pr-2 mb-4"> {filteredMembers.map(member => ( <div key={member.id} className="bg-slate-100 p-2 rounded-lg flex items-center justify-between gap-2"> <div className="min-w-0"><p className="font-semibold">{member.name}</p><p className={`text-sm ${member.status === 'Presente' ? 'text-green-600' : 'text-slate-500'}`}>{member.status === 'Invitado' ? 'Ausente' : member.status}</p></div> <div className="flex items-center gap-2 shrink-0"> {member.status === 'Invitado' ? <button onClick={() => session.id && member.id && onAccredit(session.id, member.id)} className="bg-green-500 hover:bg-green-600 text-white text-sm font-bold min-h-[44px] py-2 px-4 rounded-lg">Acreditar</button> : <div className="flex items-center gap-2"><span className="font-mono bg-slate-200 px-2 py-1 rounded text-sm">{member.key}</span><button type="button" onClick={() => session.id && member.id && onUnaccredit(session.id, member.id)} className="min-w-[44px] min-h-[44px] p-2 flex items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" title="Desacreditar" aria-label="Desacreditar"><DoorIcon /></button></div>} {user?.role === 'superadmin' && onDeleteMember && <button type="button" onClick={(e) => { e.stopPropagation(); setDeleteTarget({ type: 'member', id: member.id!, name: member.name }); }} className="min-w-[44px] min-h-[44px] p-2 flex items-center justify-center rounded-lg text-red-600 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" aria-label="Eliminar elector" title="Eliminar"><TrashIcon /></button>} </div> </div> ))} </div>
                     <div className="flex justify-between items-center gap-4 flex-shrink-0">
-                      <button type="button" onClick={() => setShowAddMembersModal(true)} className="flex items-center justify-center gap-2 bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-2 px-4 rounded-lg shadow"><PlusIcon /> Añadir</button>
-                      <button type="button" onClick={downloadMemberList} disabled={!isXlsxLoaded} className="flex items-center justify-center gap-2 bg-slate-500 hover:bg-slate-600 text-white font-bold py-2 px-4 rounded-lg shadow disabled:opacity-50"><DownloadIcon /> Descargar lista</button>
+                      <button type="button" onClick={() => setShowAddMembersModal(true)} className="flex items-center justify-center gap-2 btn-primary"><PlusIcon /> Añadir</button>
+                      <button type="button" onClick={downloadMemberList} disabled={!isXlsxLoaded} className="flex items-center justify-center gap-2 btn-soft"><DownloadIcon /> Descargar lista</button>
                     </div>
                   </>
                 )}
@@ -1451,7 +1407,7 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
                    {election.status === 'Abierta' && <div className="mt-2"> <div className="flex justify-between text-sm text-slate-500 mb-1"><span>Participación</span><span>{votesCount} / {totalPapeletas}</span></div> <div className="w-full bg-slate-200 rounded-full h-2.5"><div className="bg-cyan-500 h-2.5 rounded-full transition-[width] duration-300 ease-out motion-reduce:duration-0" style={{ width: `${progress}%` }} /></div> </div>}
                    <div className="flex justify-between items-center mt-2"> <span className={`text-xs font-semibold px-2 py-1 rounded-full ${ election.status === 'Abierta' ? 'bg-green-100 text-green-800' : election.status === 'Cerrada' ? 'bg-red-100 text-red-800' : 'bg-yellow-100 text-yellow-800' }`}>{election.status}</span> <div className="flex gap-2"> {election.status === 'Prevista' && <button onClick={() => session.id && election.id && onChangeElectionStatus(session.id, election.id, 'Abierta')} className="bg-green-500 hover:bg-green-600 text-white text-sm font-bold min-h-[44px] py-2 px-4 rounded-lg">Abrir</button>} {election.status === 'Abierta' && <button onClick={() => setElectionDetail({ election, view: 'progress' })} className="bg-slate-500 hover:bg-slate-600 text-white text-sm font-bold min-h-[44px] py-2 px-4 rounded-lg">Gestionar</button>} {election.status === 'Abierta' && <button onClick={() => openCloseModal(election)} className="bg-red-500 hover:bg-red-600 text-white text-sm font-bold min-h-[44px] py-2 px-4 rounded-lg">Cerrar</button>} {election.status === 'Cerrada' && election.id && <button onClick={() => setElectionDetail({ election, view: 'results' })} className="bg-blue-500 hover:bg-blue-600 text-white text-sm font-bold min-h-[44px] py-2 px-4 rounded-lg">Resultados</button>} </div> </div> </div>
                   );})} </div>
-                <button onClick={() => setShowCreateElection(true)} className="w-full mt-4 flex items-center justify-center gap-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold py-2 rounded-lg"><PlusIcon /> Añadir elección</button>
+                <button onClick={() => setShowCreateElection(true)} className="w-full mt-4 flex items-center justify-center gap-2 btn-soft"><PlusIcon /> Añadir elección</button>
               </div>
               {/* Columna 3: solo reserva espacio en el grid. El contenido va en capa absoluta para no forzar layout y evitar glitch al aparecer. */}
               <div className="relative min-w-0 overflow-hidden">
@@ -1499,7 +1455,7 @@ function SessionManagement({ session: initialSession, votes: initialVotes, onAcc
                         </div>
                         {resultsData.tiedCandidates.length > 0 && !resultsData.tiebreakerElection && (
                           <div className="my-4">
-                            <button type="button" onClick={createPanelTiebreaker} className="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold py-2 rounded-lg">Crear votación de desempate</button>
+                            <button type="button" onClick={createPanelTiebreaker} className="btn-soft w-full !bg-amber-400 !text-cyan-950 hover:!bg-amber-300">Crear votación de desempate</button>
                           </div>
                         )}
                         <div className="space-y-3 overflow-y-auto scroll-list pr-2">
@@ -1580,76 +1536,157 @@ function BallotPage({ session, election, votes, voterKey, previousVotes, onVote,
         if (session.id && election.id) onVote(voterKey, session.id, election.id, selections);
     };
 
+    const [openSlot, setOpenSlot] = useState<number | null>(null);
+    const progressRef = useRef<HTMLDivElement>(null);
+    const filled = selections.filter((x: string) => x !== '').length;
+    const total = election.positionsToElect;
+
+    // La barra de progreso avanza con cada voto elegido
+    useGSAP(() => {
+        if (!progressRef.current) return;
+        gsap.to(progressRef.current, { scaleX: total > 0 ? filled / total : 0, duration: prefersReducedMotion() ? 0 : 0.6, ease: 'expo.out' });
+    }, { dependencies: [filled, total] });
+
+    const chooseCandidate = (slot: number, name: string) => {
+        const newS = [...selections];
+        newS[slot] = name;
+        setSelections(newS);
+        setOpenSlot(null);
+        if (!prefersReducedMotion()) {
+            requestAnimationFrame(() => {
+                gsap.fromTo(`[data-slot="${slot}"]`, { scale: 0.97 }, { scale: 1, duration: 0.7, ease: 'elastic.out(1, 0.45)' });
+            });
+        }
+    };
+
     return (
-        <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200">
-            <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver a la sesión</NavigationButton>
-            <h2 className="text-2xl font-bold mb-2 text-cyan-700">{election.name}</h2>
-            <p className="text-slate-500 mb-4 italic">{election.description}</p>
+        <div className="space-y-4">
+            <div data-reveal><NavigationButton onClick={onBack} variant="back">Volver a la sesión</NavigationButton></div>
+            <div data-reveal className="px-1">
+                <h2 className="text-3xl font-extrabold leading-tight text-cyan-900">{election.name}</h2>
+                {election.description && <p className="mt-1.5 text-slate-500">{election.description}</p>}
+                <p className="mt-3"><span className="chip chip-soon">Elige a {election.positionsToElect} {election.positionsToElect === 1 ? 'persona' : 'personas'}</span></p>
+            </div>
             {cannotCompleteBallot && (
-                <div role="alert" className="bg-orange-50 border-l-4 border-orange-500 text-orange-900 p-4 mb-6 rounded-r-lg">
+                <div data-reveal role="alert" className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-900">
                     <p className="font-bold">No se puede completar la papeleta</p>
                     <p className="text-sm mt-1">Hay {candidates.length} candidato(s) elegible(s) y se requieren {election.positionsToElect} puesto(s). Quien ya ha resultado elegido en una votación anterior de esta sesión no puede volver a figurar como candidato.</p>
                 </div>
             )}
             {previousVotes.length > 0 && (
-                <div className="bg-yellow-100 border-l-4 border-yellow-500 text-yellow-700 p-4 mb-6 rounded-r-lg">
+                <div data-reveal className="rounded-2xl bg-gold/20 p-4 text-amber-900">
                     <p className="font-bold">Ya has votado en esta elección.</p>
                     <p className="text-sm">Puedes modificar tu voto hasta que se cierre la votación.</p>
                 </div>
             )}
-            <p className="text-slate-500 mb-6">Debes elegir a {election.positionsToElect} persona(s).</p>
-            <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-                {[...Array(election.positionsToElect)].map((_, index) => (
-                    <div key={index}>
-                        <label className="block text-sm font-medium text-slate-600 mb-1">Voto {index + 1}</label>
-                        <select
-                            value={selections[index] || ''}
-                            onChange={(e) => {
-                                const newS = [...selections];
-                                newS[index] = e.target.value;
-                                setSelections(newS);
-                            }}
+            <form onSubmit={handleSubmit} className="space-y-3">
+                {[...Array(election.positionsToElect)].map((_, index) => {
+                    const chosen = selections[index] || '';
+                    return (
+                        <button
+                            key={index}
+                            type="button"
+                            data-reveal
+                            data-slot={index}
                             disabled={cannotCompleteBallot}
-                            className="w-full bg-slate-50 border border-slate-200 rounded-lg p-3 disabled:opacity-50"
+                            onClick={() => setOpenSlot(index)}
+                            aria-haspopup="dialog"
+                            className={`card-surface flex w-full items-center gap-4 !rounded-[1.4rem] p-4 text-left transition-colors disabled:opacity-50 ${chosen ? '!bg-white' : ''}`}
                         >
-                            <option value="" disabled>Selecciona una persona...</option>
-                            {candidates.map((c: Member) => (
-                                <option key={c.id} value={c.name}>{c.name}</option>
-                            ))}
-                        </select>
-                    </div>
-                ))}
+                            <span className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl font-display text-xl font-extrabold transition-colors ${chosen ? 'bg-cyan-900 text-gold' : 'bg-cyan-900/8 text-cyan-800'}`}>
+                                {chosen ? (
+                                    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+                                ) : index + 1}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                                <span className="block text-sm font-semibold text-slate-500">Voto {index + 1}</span>
+                                <span className={`block truncate text-lg font-bold ${chosen ? 'text-cyan-900' : 'text-slate-400'}`}>{chosen || 'Toca para elegir'}</span>
+                            </span>
+                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-slate-400" aria-hidden="true"><polyline points="9 6 15 12 9 18" /></svg>
+                        </button>
+                    );
+                })}
                 {error && (
-                    <div role="alert">
-                        <p className="text-red-500 mt-4 text-center">{error}</p>
+                    <div role="alert" className="rounded-2xl bg-rose-50 border border-rose-200 p-3">
+                        <p className="text-rose-700 text-sm text-center font-medium">{error}</p>
                     </div>
                 )}
-                <button
-                    type="submit"
-                    disabled={cannotCompleteBallot}
-                    className="mt-4 bg-gradient-to-r from-cyan-500 to-cyan-600 hover:from-cyan-600 hover:to-cyan-700 text-white font-bold py-3 rounded-lg shadow-md disabled:opacity-50 disabled:pointer-events-none"
-                >
-                    {previousVotes.length > 0 ? 'Modificar papeleta' : 'Emitir mi voto'}
-                </button>
+                <div data-reveal className="sticky bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 pt-2">
+                    <div className="card-surface !rounded-[1.6rem] p-3 space-y-3">
+                        <div className="flex items-center justify-between px-1 text-sm font-semibold text-slate-600">
+                            <span>{filled} de {total} votos elegidos</span>
+                        </div>
+                        <div className="h-1.5 overflow-hidden rounded-full bg-cyan-900/10">
+                            <div ref={progressRef} className="h-full origin-left rounded-full bg-gradient-to-r from-cyan-500 to-gold" style={{ transform: 'scaleX(0)' }} />
+                        </div>
+                        <button type="submit" disabled={cannotCompleteBallot} className="btn-primary w-full">
+                            {previousVotes.length > 0 ? 'Modificar papeleta' : 'Emitir mi voto'}
+                        </button>
+                    </div>
+                </div>
             </form>
+
+            <Sheet isOpen={openSlot !== null} onClose={() => setOpenSlot(null)} title={openSlot !== null ? `Voto ${openSlot + 1}` : ''}>
+                <ul role="listbox" aria-label="Candidatos" className="space-y-2">
+                    {candidates.map((c: Member) => {
+                        const slot = openSlot ?? 0;
+                        const takenIdx = selections.findIndex((x: string, i: number) => x === c.name && i !== slot);
+                        const isCurrent = selections[slot] === c.name;
+                        return (
+                            <li key={c.id} data-sheet-item>
+                                <button
+                                    type="button"
+                                    role="option"
+                                    aria-selected={isCurrent}
+                                    onClick={() => chooseCandidate(slot, c.name)}
+                                    className={`flex min-h-14 w-full items-center gap-3 rounded-2xl px-4 py-3 text-left font-semibold transition-colors ${isCurrent ? 'bg-cyan-900 text-white' : 'bg-white text-slate-800 hover:bg-cyan-50'}`}
+                                >
+                                    <span className="min-w-0 flex-1 truncate">{c.name}</span>
+                                    {takenIdx >= 0 && !isCurrent && <span className="chip chip-soon shrink-0">En voto {takenIdx + 1}</span>}
+                                    {isCurrent && <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-gold" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>}
+                                </button>
+                            </li>
+                        );
+                    })}
+                </ul>
+            </Sheet>
         </div>
     );
 }
 
-function VoteSuccessPage({ onBackToSession, onExit }: VoteSuccessPageProps) { 
-  return ( 
-    <div className="text-center p-8 bg-white rounded-lg shadow-xl border border-slate-200"> 
-      <h2 className="text-2xl font-bold text-slate-800">¡Voto registrado con éxito!</h2> 
-      <p className="text-slate-500 mt-2">Tu voto ha sido guardado.</p> 
-      <div className="flex justify-center my-6">
-        <div className="w-24 h-24 text-green-500 [&_svg]:w-full [&_svg]:h-full"><CheckCircleIcon /></div>
+function VoteSuccessPage({ onBackToSession, onExit }: VoteSuccessPageProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  // Momento de celebración: el sello se dibuja, la estrella gira y el halo dorado se expande
+  useGSAP(() => {
+    if (prefersReducedMotion()) return;
+    const tl = gsap.timeline({ delay: 0.25 });
+    tl.from('[data-seal]', { scale: 0.3, opacity: 0, duration: 0.9, ease: 'back.out(2.2)' })
+      .fromTo('[data-seal-check]', { strokeDashoffset: 1 }, { strokeDashoffset: 0, duration: 0.7, ease: 'power2.out' }, '-=0.35')
+      .fromTo('[data-halo]', { scale: 0.6, opacity: 0.7 }, { scale: 2.1, opacity: 0, duration: 1.4, ease: 'power2.out' }, '-=0.7')
+      .from('[data-success-copy] > *', { y: 18, opacity: 0, stagger: 0.08, duration: 0.7 }, '-=1');
+    gsap.to('[data-seal-star]', { rotation: 360, duration: 40, repeat: -1, ease: 'none', transformOrigin: '50% 50%' });
+  }, { scope: ref });
+  return (
+    <div ref={ref} className="card-surface p-8 text-center overflow-hidden">
+      <div className="relative mx-auto my-4 grid h-36 w-36 place-items-center">
+        <span data-halo className="absolute inset-4 rounded-full bg-gold/60" />
+        <span data-seal-star className="absolute inset-0 text-gold-deep/40"><NineStar size={144} strokeWidth={0.9} /></span>
+        <div data-seal className="relative grid h-24 w-24 place-items-center rounded-full bg-cyan-900 text-white shadow-[0_18px_36px_-12px_rgb(11_47_56/0.7)]">
+          <svg viewBox="0 0 24 24" width="46" height="46" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path data-seal-check d="M5 12.5l4.5 4.5L19 7.5" pathLength={1} strokeDasharray="1" />
+          </svg>
+        </div>
       </div>
-      <div className="flex flex-col gap-3 items-center"> 
-        <NavigationButton onClick={onBackToSession} variant="back" className="bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-2 px-4 rounded-lg">Volver a la sesión</NavigationButton> 
-        <NavigationButton onClick={onExit} variant="exit" className="text-sm font-normal">Salir (votar como otro usuario)</NavigationButton> 
-      </div> 
-    </div> 
-  ); 
+      <div data-success-copy>
+        <h2 className="text-2xl font-extrabold text-cyan-900">¡Voto registrado!</h2>
+        <p className="text-slate-500 mt-1">Tu voto ha sido guardado.</p>
+        <div className="mt-7 flex flex-col gap-3">
+          <button type="button" onClick={onBackToSession} className="btn-primary w-full">Volver a la sesión</button>
+          <button type="button" onClick={onExit} className="btn-soft w-full text-sm">Salir y votar como otra persona</button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function ResultsPage({ session, election, votes: initialVotes, onBack, onAddElection, voterView }: ResultsPageProps) {
@@ -1679,6 +1716,13 @@ function ResultsPage({ session, election, votes: initialVotes, onBack, onAddElec
       ? Object.values(session.elections).find((e: Election) => e.name === tiebreakerElectionName(election.name))
       : undefined;
 
+    const barsRef = useRef<HTMLDivElement>(null);
+    // Las barras crecen desde cero la primera vez que se muestran y siguen en vivo después
+    useGSAP(() => {
+        if (!barsRef.current || prefersReducedMotion()) return;
+        gsap.from(barsRef.current.querySelectorAll('[data-bar]'), { scaleX: 0, duration: 1.1, stagger: 0.07, delay: 0.35, ease: 'expo.out' });
+    }, { scope: barsRef });
+
     const createTiebreaker = () => {
         if (!onAddElection || tiedCandidates.length === 0) return;
         const desc = `Votación de desempate para ${tiebreakerPositions} puesto(s). Candidatos: ${tiedCandidates.join(', ')}.`;
@@ -1696,24 +1740,23 @@ function ResultsPage({ session, election, votes: initialVotes, onBack, onAddElec
 
     if (voterView) {
         return (
-            <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full">
-                <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver a la sesión</NavigationButton>
-                <h2 className="text-2xl font-bold text-cyan-700 mb-2">Resultados: {election.name}</h2>
-                {votesLoading && <div className="text-center py-4"><div className="animate-spin rounded-full h-6 w-6 border-b-2 border-cyan-500 mx-auto mb-2"></div><p className="text-sm text-slate-500">Actualizando resultados...</p></div>}
-                <div className="flex gap-4 text-center border-b border-slate-200 pb-4 mb-4">
-                    <div className="flex-1">
-                        <div className="text-2xl font-bold text-slate-700">{papeletasEmitidas}<span className="text-lg text-slate-400">/{totalPapeletas}</span></div>
-                        <div className="text-sm text-slate-500">Papeletas emitidas</div>
-                    </div>
+            <div className="space-y-4">
+                <div data-reveal><NavigationButton onClick={onBack} variant="back">Volver a la sesión</NavigationButton></div>
+                <h2 data-reveal className="px-1 text-3xl font-extrabold leading-tight text-cyan-900">Resultados: {election.name}</h2>
+                {votesLoading && <p className="px-1 text-sm text-slate-500">Actualizando resultados…</p>}
+                <div data-reveal className="card-surface p-5 flex items-baseline gap-2">
+                    <span className="font-display text-5xl font-extrabold text-cyan-900">{papeletasEmitidas}</span>
+                    <span className="text-2xl font-bold text-slate-400">/{totalPapeletas}</span>
+                    <span className="ml-1 text-sm font-semibold text-slate-500">papeletas emitidas</span>
                 </div>
-                <div className="mt-4 space-y-2">
+                <div data-reveal className="card-surface p-5 space-y-2">
                     {electedEntries.length > 0 || tiedCandidates.length > 0 ? (
                       <>
                         {electedEntries.length > 0 && (
-                          <p className="text-slate-800"><span className="font-semibold">Los primeros {election.positionsToElect}:</span> {electedText}{tiedCandidates.length === 0 ? '.' : ''}</p>
+                          <p className="text-slate-800"><span className="font-bold text-cyan-900">Los primeros {election.positionsToElect}:</span> {electedText}{tiedCandidates.length === 0 ? '.' : ''}</p>
                         )}
                         {tiedCandidates.length > 0 && (
-                          <p className="text-slate-800 font-semibold">Empate para los {tiebreakerPositions} puesto(s) restantes entre {tiedCandidates.join(', ')} con {getVoteText(tiedVoteCount)}.</p>
+                          <p className="text-slate-800 font-bold">Empate para los {tiebreakerPositions} puesto(s) restantes entre {tiedCandidates.join(', ')} con {getVoteText(tiedVoteCount)}.</p>
                         )}
                       </>
                     ) : (
@@ -1724,7 +1767,34 @@ function ResultsPage({ session, election, votes: initialVotes, onBack, onAddElec
         );
     }
 
-    return ( <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full"> <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver a gestión</NavigationButton> <h2 className="text-2xl font-bold text-cyan-700 mb-2">Resultados: {election.name}</h2> {votesLoading && <div className="text-center py-4"><div className="animate-spin rounded-full h-6 w-6 border-b-2 border-cyan-500 mx-auto mb-2"></div><p className="text-sm text-slate-500">Actualizando resultados...</p></div>} <div className="flex gap-4 text-center border-b border-slate-200 pb-4 mb-4"> <div className="flex-1"> <div className="text-2xl font-bold text-slate-700">{papeletasEmitidas}<span className="text-lg text-slate-400">/{totalPapeletas}</span></div> <div className="text-sm text-slate-500">Papeletas emitidas</div> </div> </div> {tiedCandidates.length > 0 && onAddElection && !tiebreakerElection && <div className="my-4"><button onClick={createTiebreaker} className="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold py-2 rounded-lg">Crear votación de desempate</button></div>} <div className="space-y-3"> {sortedResults.map(([name, count], index) => ( <div key={name} className="bg-slate-50 p-3 rounded-lg border border-slate-200"> <div className="flex justify-between items-center text-slate-800"><span className="font-semibold">{index + 1}. {name}</span><span className="font-bold text-cyan-600">{getVoteText(count)}</span></div> <div className="w-full bg-slate-200 rounded-full h-2.5 mt-2"><div className="bg-cyan-500 h-2.5 rounded-full transition-[width] duration-300 ease-out motion-reduce:duration-0" style={{ width: maxVotes > 0 ? `${(count / maxVotes) * 100}%` : '0%' }}></div></div> </div> ))} </div> </div> );
+    return (
+        <div className="space-y-4">
+            <div data-reveal><NavigationButton onClick={onBack} variant="back">Volver a gestión</NavigationButton></div>
+            <h2 data-reveal className="px-1 text-3xl font-extrabold leading-tight text-cyan-900">Resultados: {election.name}</h2>
+            {votesLoading && <p className="px-1 text-sm text-slate-500">Actualizando resultados…</p>}
+            <div data-reveal className="card-surface p-5 flex items-baseline gap-2">
+                <span className="font-display text-5xl font-extrabold text-cyan-900">{papeletasEmitidas}</span>
+                <span className="text-2xl font-bold text-slate-400">/{totalPapeletas}</span>
+                <span className="ml-1 text-sm font-semibold text-slate-500">papeletas emitidas</span>
+            </div>
+            {tiedCandidates.length > 0 && onAddElection && !tiebreakerElection && (
+                <button data-reveal onClick={createTiebreaker} className="btn-soft w-full !bg-amber-400 !text-cyan-950 hover:!bg-amber-300">Crear votación de desempate</button>
+            )}
+            <div ref={barsRef} className="space-y-3">
+                {sortedResults.map(([name, count], index) => (
+                    <div key={name} data-reveal className="card-surface !rounded-[1.4rem] p-4">
+                        <div className="flex items-center justify-between gap-3 text-slate-800">
+                            <span className="flex min-w-0 items-center gap-3 font-bold"><span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-cyan-900 text-sm text-gold">{index + 1}</span><span className="truncate">{name}</span></span>
+                            <span className="shrink-0 font-bold text-cyan-700">{getVoteText(count)}</span>
+                        </div>
+                        <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-cyan-900/10">
+                            <div data-bar className="h-full origin-left rounded-full bg-gradient-to-r from-cyan-500 to-gold" style={{ transform: `scaleX(${maxVotes > 0 ? count / maxVotes : 0})` }} />
+                        </div>
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
 }
 
 function SuperAdminPanel({ admins, onAddAdmin, onDeleteAdmin, onBack }: SuperAdminPanelProps) {
@@ -1734,7 +1804,7 @@ function SuperAdminPanel({ admins, onAddAdmin, onDeleteAdmin, onBack }: SuperAdm
     const [deleteTarget, setDeleteTarget] = useState<{ adminId: string; adminName: string } | null>(null);
     const handleSubmit = (e: React.FormEvent) => { e.preventDefault(); if (!username || !password || !name) { alert('Por favor, completa todos los campos.'); return; } onAddAdmin(username, password, name); setUsername(''); setPassword(''); setName(''); };
     const managerAdmins = Object.entries(admins).filter(([, details]: [string, Admin]) => details.role === 'manager');
-    return ( <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full"> <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver al panel</NavigationButton> <h2 className="text-2xl font-bold text-cyan-700 mb-4">Gestionar administradores</h2> <div className="mb-6 border-t border-slate-200 pt-4"> <h3 className="text-lg font-semibold text-slate-700 mb-2">Crear nuevo administrador</h3> <form onSubmit={handleSubmit} className="space-y-3"> <input type="text" value={name} onChange={e => setName(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-3 rounded-lg" placeholder="Nombre completo" /> <input type="text" value={username} onChange={e => setUsername(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-3 rounded-lg" placeholder="Nombre de usuario" /> <input type="password" value={password} onChange={e => setPassword(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-3 rounded-lg" placeholder="Contraseña" /> <button type="submit" className="w-full bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-2 rounded-lg shadow">Crear administrador</button> </form> </div> <h3 className="text-lg font-semibold text-slate-700 border-b border-slate-200 pb-2 mb-4">Lista de administradores</h3> <div className="space-y-2 max-h-60 scroll-list pr-2"> {managerAdmins.map(([adminId, details]) => ( <div key={adminId} className="bg-slate-100 p-3 pr-8 rounded-lg flex justify-between items-center relative"> <button type="button" onClick={() => setDeleteTarget({ adminId, adminName: details.name })} className="absolute top-2 right-2 min-w-[44px] min-h-[44px] p-2 flex items-center justify-center rounded-lg text-red-600 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" aria-label="Eliminar administrador" title="Eliminar"><TrashIcon /></button> <div> <p className="font-semibold text-slate-800">{details.name}</p> <p className="text-sm text-slate-500">Usuario: {details.username}</p> </div> </div> ))} </div> {deleteTarget && <ConfirmDeleteModal isOpen={!!deleteTarget} onClose={() => setDeleteTarget(null)} onConfirm={() => { onDeleteAdmin(deleteTarget.adminId, deleteTarget.adminName); setDeleteTarget(null); }} title="Eliminar administrador" message={`¿Eliminar a ${deleteTarget.adminName}? Esta acción no se puede deshacer.`} />} </div> );
+    return ( <div className="card-surface p-5 sm:p-6 w-full"> <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver al panel</NavigationButton> <h2 className="text-2xl font-extrabold text-cyan-900 mb-4">Gestionar administradores</h2> <div className="mb-6 border-t border-slate-200 pt-4"> <h3 className="text-lg font-semibold text-slate-700 mb-2">Crear nuevo administrador</h3> <form onSubmit={handleSubmit} className="space-y-3"> <input type="text" value={name} onChange={e => setName(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-3 rounded-lg" placeholder="Nombre completo" /> <input type="text" value={username} onChange={e => setUsername(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-3 rounded-lg" placeholder="Nombre de usuario" /> <input type="password" value={password} onChange={e => setPassword(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-3 rounded-lg" placeholder="Contraseña" /> <button type="submit" className="w-full btn-primary">Crear administrador</button> </form> </div> <h3 className="text-lg font-semibold text-slate-700 border-b border-slate-200 pb-2 mb-4">Lista de administradores</h3> <div className="space-y-2 max-h-60 scroll-list pr-2"> {managerAdmins.map(([adminId, details]) => ( <div key={adminId} className="bg-slate-100 p-3 pr-8 rounded-lg flex justify-between items-center relative"> <button type="button" onClick={() => setDeleteTarget({ adminId, adminName: details.name })} className="absolute top-2 right-2 min-w-[44px] min-h-[44px] p-2 flex items-center justify-center rounded-lg text-red-600 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" aria-label="Eliminar administrador" title="Eliminar"><TrashIcon /></button> <div> <p className="font-semibold text-slate-800">{details.name}</p> <p className="text-sm text-slate-500">Usuario: {details.username}</p> </div> </div> ))} </div> {deleteTarget && <ConfirmDeleteModal isOpen={!!deleteTarget} onClose={() => setDeleteTarget(null)} onConfirm={() => { onDeleteAdmin(deleteTarget.adminId, deleteTarget.adminName); setDeleteTarget(null); }} title="Eliminar administrador" message={`¿Eliminar a ${deleteTarget.adminName}? Esta acción no se puede deshacer.`} />} </div> );
 }
 
 

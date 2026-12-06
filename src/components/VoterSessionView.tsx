@@ -1,8 +1,9 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef } from 'react';
+import { gsap, useGSAP, prefersReducedMotion } from '../lib/motion';
 import type { VoterSessionViewProps } from '../types';
 import { useRealtimeSession, useRealtimeVotes } from '../hooks/useRealtimeData';
 import { getElectionsOrdered } from '../utils';
-import { NavigationButton } from './ui';
+import { NavigationButton, NineStar } from './ui';
 import type { Session, Election } from '../types';
 
 export const VoterSessionView: React.FC<VoterSessionViewProps> = ({
@@ -49,82 +50,97 @@ export const VoterSessionView: React.FC<VoterSessionViewProps> = ({
   // Usamos allRealtimeVotes solo para calcular el progreso de votación
   const votes = initialVotes;
 
-  // Función para obtener la etiqueta de estado
+  const listRef = useRef<HTMLDivElement>(null);
+  // Las tarjetas entran escalonadas cuando llegan (o cambian en número) desde tiempo real
+  useGSAP(() => {
+    if (!listRef.current || prefersReducedMotion()) return;
+    gsap.from(listRef.current.querySelectorAll('[data-election]'), {
+      y: 30, opacity: 0, stagger: 0.08, duration: 0.8, delay: 0.1, clearProps: 'transform,opacity',
+    });
+  }, { dependencies: [elections.length], scope: listRef });
+
   const getStatusLabel = (election: Election) => {
-    switch(election.status) {
-      case 'Abierta': return <span className="text-xs font-semibold text-green-600">Votación abierta</span>;
-      case 'Cerrada': return <span className="text-xs font-semibold text-red-600">Votación cerrada</span>;
-      case 'Prevista': return <span className="text-xs font-semibold text-yellow-600">Aún no abierta</span>;
+    switch (election.status) {
+      case 'Abierta': return <span className="chip chip-open">Votación abierta</span>;
+      case 'Cerrada': return <span className="chip chip-closed">Votación cerrada</span>;
+      case 'Prevista': return <span className="chip chip-soon">Aún no abierta</span>;
       default: return null;
     }
   };
 
   if (!session) {
     return (
-      <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full max-w-md">
-        <div className="text-center py-8">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-cyan-500 mx-auto mb-4"></div>
-          <p className="text-slate-500">Cargando sesión...</p>
-        </div>
+      <div className="card-surface p-8 text-center">
+        <div className="mx-auto mb-3 grid h-12 w-12 place-items-center text-cyan-900"><span className="animate-spin"><NineStar size={44} strokeWidth={3} /></span></div>
+        <p className="text-slate-500">Cargando sesión…</p>
       </div>
     );
   }
 
+  const openCount = elections.filter(e => e.status === 'Abierta' && !(e.id && votes[e.id])).length;
+
   return (
-    <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full max-w-md">
-      <div className="flex justify-between items-center">
-        <h2 className="text-2xl font-bold text-cyan-700 mb-2">{session.name}</h2>
-        <NavigationButton onClick={onExit} variant="exit" className="text-sm">Salir</NavigationButton>
+    <div className="space-y-4">
+      <div data-reveal className="flex items-start justify-between gap-3 px-1">
+        <div className="min-w-0">
+          <h2 className="text-3xl font-extrabold leading-tight text-cyan-900">{session.name}</h2>
+          <p className="mt-1 text-slate-500">
+            {openCount > 0
+              ? `Tienes ${openCount} ${openCount === 1 ? 'votación pendiente' : 'votaciones pendientes'}.`
+              : 'Selecciona una votación para participar.'}
+          </p>
+        </div>
+        <NavigationButton onClick={onExit} variant="exit" className="shrink-0 text-sm">Salir</NavigationButton>
       </div>
-      <p className="text-slate-500 mb-6">Selecciona una votación para participar.</p>
-      <div className="space-y-3">
+      <div ref={listRef} className="space-y-3">
         {sessionLoading && elections.length === 0 ? (
-          <div className="text-center py-8">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-cyan-500 mx-auto mb-2"></div>
-            <p className="text-slate-500 text-sm">Cargando elecciones...</p>
+          <div className="card-surface p-8 text-center">
+            <div className="mx-auto mb-2 grid h-9 w-9 place-items-center text-cyan-900"><span className="animate-spin"><NineStar size={32} strokeWidth={3} /></span></div>
+            <p className="text-slate-500 text-sm">Cargando elecciones…</p>
           </div>
         ) : elections.length === 0 ? (
-          <p className="text-slate-500 text-center py-4">No hay elecciones disponibles.</p>
+          <div className="card-surface p-8 text-center"><p className="text-slate-500">Todavía no hay votaciones. Aparecerán aquí en cuanto se creen.</p></div>
         ) : (
           elections.map(election => {
             const hasVoted = election.id ? votes[election.id] : false;
+            const isOpen = election.status === 'Abierta';
             let statusText = 'Pendiente de voto';
             let statusColor = 'text-slate-500';
-            if (hasVoted) { 
-              statusText = 'Ya has votado'; 
-              statusColor = 'text-green-600'; 
-            } else if (election.status === 'Cerrada') { 
-              statusText = 'No has votado'; 
-              statusColor = 'text-red-600'; 
+            if (hasVoted) {
+              statusText = 'Ya has votado';
+              statusColor = 'text-emerald-700';
+            } else if (election.status === 'Cerrada') {
+              statusText = 'No has votado';
+              statusColor = 'text-rose-700';
             }
             return (
-              <div key={election.id} className={`p-4 rounded-lg border border-slate-200 ${hasVoted || election.status === 'Cerrada' ? 'bg-slate-100' : 'bg-white'}`}>
-                <div className="flex justify-between items-center">
-                  <div>
-                    <p className="font-bold">{election.name}</p>
-                    <p className={`text-sm ${statusColor}`}>{statusText}</p>
-                  </div>
-                  <div className="flex flex-col items-end gap-2">
-                    {getStatusLabel(election)}
-                    {election.status === 'Abierta' && election.id && (
-                      <button 
-                        onClick={() => onVoteClick(election.id!)} 
-                        className="bg-cyan-500 hover:bg-cyan-600 text-white font-bold min-h-[44px] py-2 px-4 rounded-lg text-sm"
-                      >
-                        {hasVoted ? 'Modificar' : 'Votar'}
-                      </button>
-                    )}
-                    {election.status === 'Cerrada' && election.id && onViewResults && (
-                      <button 
-                        onClick={() => onViewResults(election.id!)} 
-                        className="bg-slate-500 hover:bg-slate-600 text-white font-bold min-h-[44px] py-2 px-4 rounded-lg text-sm"
-                      >
-                        Ver resultados
-                      </button>
-                    )}
-                  </div>
+              <article
+                key={election.id}
+                data-election
+                className={`card-surface p-5 ${isOpen && !hasVoted ? 'ring-2 ring-gold/70' : ''} ${!isOpen && !hasVoted ? '!bg-white/50' : ''}`}
+              >
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  {getStatusLabel(election)}
+                  {hasVoted && (
+                    <span className="inline-flex items-center gap-1 text-sm font-bold text-emerald-700">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+                      Votado
+                    </span>
+                  )}
                 </div>
-              </div>
+                <h3 className="text-xl font-extrabold leading-snug text-cyan-900">{election.name}</h3>
+                <p className={`mt-0.5 text-sm font-medium ${statusColor}`}>{statusText}</p>
+                {isOpen && election.id && (
+                  <button type="button" onClick={() => onVoteClick(election.id!)} className="btn-primary mt-4 w-full">
+                    {hasVoted ? 'Modificar mi voto' : 'Votar ahora'}
+                  </button>
+                )}
+                {election.status === 'Cerrada' && election.id && onViewResults && (
+                  <button type="button" onClick={() => onViewResults(election.id!)} className="btn-soft mt-4 w-full">
+                    Ver resultados
+                  </button>
+                )}
+              </article>
             );
           })
         )}
