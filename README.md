@@ -1,69 +1,39 @@
-# React + TypeScript + Vite
+# Elecciones Bahá'ís
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Aplicación web para gestionar las elecciones de una convención: acreditación de electores, votaciones
+con papeleta, recuento, desempates y resultados en tiempo real.
 
-Currently, two official plugins are available:
+- **Cliente**: React 19 + TypeScript + Vite + Tailwind. `src/App.tsx` solo enruta; las pantallas están en `src/pages/`,
+  los datos en vivo de cada sesión en `src/context/SessionDataProvider.tsx` y las acciones de administración en `src/hooks/`.
+- **Backend**: Firebase Auth + Firestore + Cloud Functions v2 (`functions/`, región `europe-west1`). Toda operación
+  autoritativa (votar, abrir/cerrar, resultados, desempates, orden, borrados, claves) va por callables; el cliente no
+  escribe votos. La lógica de recuento está en `src/utils/` y la comparten cliente y servidor.
+- **Identidad**: cada persona se identifica por su `memberId`, no por su nombre.
+- **Seguridad**: `firestore.rules` (cada administrador solo ve sus sesiones) y App Check opcional.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+## Desarrollo
 
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default tseslint.config([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      ...tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      ...tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      ...tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+npm install
+cp .env.example .env.local        # y rellena la configuración de Firebase
+npm run dev
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+| Comando | Qué hace |
+| --- | --- |
+| `npm run dev` | Servidor de desarrollo |
+| `npm run build` | `tsc -b` + build de producción |
+| `npm run lint` | ESLint |
+| `npm test` | Tests unitarios (Vitest) |
+| `npm run test:rules` | Tests de reglas de Firestore (emulador; requiere Java) |
+| `cd functions && npm run build` | Compila las Cloud Functions |
+| `cd functions && npm run test:emulator` | Tests de las callables (emulador; requiere Java) |
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+Con el emulador: `VITE_USE_AUTH_EMULATOR=true` y `VITE_USE_FUNCTIONS_EMULATOR=true` y `firebase emulators:start`.
 
-export default tseslint.config([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+Administradores: se crean con `functions/scripts/create-admin.mjs` (ver cabecera del script).
+
+## Más documentación
+
+- [`MIGRATION.md`](MIGRATION.md): migración a `memberId`, orden de despliegue, App Check y pruebas con emulador.
+- [`FIREBASE_SETUP.md`](FIREBASE_SETUP.md) y [`SECURITY.md`](SECURITY.md): configuración inicial de Firebase y seguridad.

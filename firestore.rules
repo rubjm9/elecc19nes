@@ -1,0 +1,139 @@
+rules_version = '2';
+
+// Reglas de seguridad de elecc19nes.
+//
+// Identidades (custom claims de Firebase Auth):
+//   - role 'admin' | 'superadmin' (+ username): administradores (email/contraseña). Los asigna
+//     functions/scripts/create-admin.mjs o el callable createAdmin. `username` es el nombre con el que
+//     se guardó `createdBy` en sus sesiones (si falta, se usa el email).
+//   - role 'voter' + sessionId + memberId + voterKey: votante anónimo que canjeó su clave
+//     con el callable redeemVoterKey.
+//
+// Un administrador solo ve y gestiona SUS sesiones (createdBy == username) y todo lo que cuelga de ellas
+// (censo, elecciones, votos); el superadministrador, todas. Como las reglas no son filtros, las consultas
+// deben acotarse igual: sessions con where('createdBy', '==', username), el resto con where('sessionId', '==', ...).
+//
+// Todo lo autoritativo (votos, apertura/cierre, resultado, desempates, orden de elecciones, borrados en
+// cascada, claves de votante) lo escriben las Cloud Functions con el Admin SDK, que no pasa por estas reglas.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function role() {
+      return signedIn() ? request.auth.token.get('role', '') : '';
+    }
+    function isAdmin() {
+      return role() == 'admin' || role() == 'superadmin';
+    }
+    function isSuperadmin() {
+      return role() == 'superadmin';
+    }
+    function username() {
+      return request.auth.token.get('username', request.auth.token.get('email', ''));
+    }
+    function isVoterOf(sessionId) {
+      return role() == 'voter' && request.auth.token.get('sessionId', '') == sessionId;
+    }
+
+    // `session` son los datos de un documento de sessions.
+    function ownsSessionData(session) {
+      return isSuperadmin() || (isAdmin() && session.createdBy == username());
+    }
+    // Lee la sesión (una lectura extra) para saber si la administra quien pregunta.
+    function ownsSession(sessionId) {
+      return isSuperadmin()
+        || (isAdmin() && get(/databases/$(database)/documents/sessions/$(sessionId)).data.createdBy == username());
+    }
+
+    // --- Administradores: solo en Firebase Auth; la colección antigua queda cerrada. ---
+    match /admins/{adminId} {
+      allow read, write: if false;
+    }
+
+    // --- Contadores de intentos de redeemVoterKey (solo servidor). ---
+    match /rateLimits/{id} {
+      allow read, write: if false;
+    }
+
+    // --- Votos: los escribe solo castVote; secreto del voto frente a votantes y otros administradores. ---
+    match /votes/{voteId} {
+      allow read: if isAdmin() && ownsSession(resource.data.sessionId);
+      allow write: if false;
+    }
+
+    // --- Censo: el votante solo puede leer su propio documento. ---
+    match /members/{memberId} {
+      allow read: if (isAdmin() && ownsSession(resource.data.sessionId))
+        || (role() == 'voter' && request.auth.token.get('memberId', '') == memberId);
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['name', 'email', 'key', 'status', 'isEligible', 'sessionId', 'createdAt'])
+        && request.resource.data.sessionId is string
+        && ownsSession(request.resource.data.sessionId)
+        && request.resource.data.name is string
+        && request.resource.data.key is string
+        && request.resource.data.isEligible is bool
+        && (request.resource.data.email == null || request.resource.data.email is string)
+        && request.resource.data.status in ['Presente', 'Invitado'];
+      allow update: if isAdmin()
+        && ownsSession(resource.data.sessionId)
+        && request.resource.data.sessionId == resource.data.sessionId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'email', 'key', 'status', 'isEligible'])
+        && request.resource.data.status in ['Presente', 'Invitado'];
+      // Borrado (con sus votos) solo con el callable deleteMember (superadmin).
+      allow delete: if false;
+    }
+
+    // --- Sesiones ---
+    match /sessions/{sessionId} {
+      allow get: if isVoterOf(sessionId) || (isAdmin() && ownsSessionData(resource.data));
+      // La consulta del administrador debe filtrar por createdBy (el superadmin puede listarlas todas).
+      allow list: if isAdmin() && ownsSessionData(resource.data);
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['name', 'createdBy', 'createdAt'])
+        && request.resource.data.name is string
+        && request.resource.data.createdBy is string
+        && (isSuperadmin() || request.resource.data.createdBy == username());
+      // Solo el nombre: el autor no se reescribe y el orden de elecciones lo fija el callable reorderElections.
+      allow update: if isAdmin()
+        && ownsSessionData(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+        && request.resource.data.name is string;
+      // Borrado en cascada solo con el callable deleteSession (superadmin).
+      allow delete: if false;
+    }
+
+    // --- Elecciones ---
+    match /elections/{electionId} {
+      // Las consultas deben filtrar por sessionId (where sessionId == ...).
+      allow read: if isVoterOf(resource.data.sessionId) || (isAdmin() && ownsSession(resource.data.sessionId));
+      // Se crean siempre en 'Prevista' y sin campos autoritativos. `candidates` y
+      // `parentElectionId` solo se admiten para el botón manual de desempate (elecciones antiguas).
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['name', 'description', 'positionsToElect', 'status',
+                                                 'candidates', 'parentElectionId', 'sessionId', 'createdAt'])
+        && request.resource.data.status == 'Prevista'
+        && request.resource.data.sessionId is string
+        && request.resource.data.name is string
+        && request.resource.data.positionsToElect is int
+        && request.resource.data.positionsToElect >= 1
+        && exists(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId))
+        && ownsSession(request.resource.data.sessionId);
+      // Lista blanca: estado, censo (eligibleIds/candidateNames), resultado y vínculos los fija el servidor;
+      // el nº de puestos solo se cambia mientras la elección sigue Prevista.
+      allow update: if isAdmin()
+        && ownsSession(resource.data.sessionId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'description', 'positionsToElect'])
+        && (resource.data.status == 'Prevista'
+            || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['positionsToElect']));
+      // Borrado (con sus votos y desempates) solo con el callable deleteElection.
+      allow delete: if false;
+    }
+
+    // Cualquier otra colección queda cerrada.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

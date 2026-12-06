@@ -4,14 +4,12 @@ export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> 
   label?: string;
   error?: string;
   icon?: React.ReactNode;
-  variant?: 'default' | 'search';
 }
 
 export const Input: React.FC<InputProps> = ({ 
   label, 
   error, 
   icon, 
-  variant = 'default',
   className = '',
   ...props 
 }) => {
