@@ -48,8 +48,7 @@ function AppContent() {
       return (
         <div className="card-surface p-8 text-center">
           <div className="mx-auto mb-4 grid h-16 w-16 place-items-center text-cyan-900"><span className="animate-pulse"><BallotBox size={60} /></span></div>
-          <h2 className="text-xl font-extrabold text-cyan-900 mb-1">Preparando la sala</h2>
-          <p className="text-slate-500">Conectando con Firebase</p>
+          <h2 className="text-xl font-extrabold text-cyan-900">Cargando la plataforma…</h2>
         </div>
       );
     }
