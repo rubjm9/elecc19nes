@@ -1,4 +1,3 @@
-import { getElectionsOrdered } from './electionOrdering';
 import {
   tallyElectionVotes,
   computeTiebreakFromSorted,
@@ -23,7 +22,9 @@ export interface ElectionForExclusion {
   positionsToElect: number;
   /** Elección de la que este desempate es una ronda (enlace estable; los antiguos se enlazan por nombre). */
   parentElectionId?: string;
-  /** Censo elegible fijado al abrir la elección. */
+  /** Número de ronda de desempate (1 = primer desempate). */
+  round?: number;
+  /** Censo elegible fijado al abrir la elección (ya sin personas elegidas en la sesión). */
   eligibleNames?: string[];
   /** Resultado fijado al cerrar la elección. */
   result?: ElectionResultSnapshot;
@@ -34,18 +35,18 @@ export type SessionVotesMap = { [voterKey: string]: { [electionId: string]: stri
 
 /**
  * Nombres candidatos para recuento / exclusiones, alineado con la papeleta:
- * lista explícita (desempate), censo fijado al abrir, o (elecciones antiguas)
- * miembros Presente con isEligible en este momento.
+ * censo fijado al abrir; si no existe (elecciones antiguas), la lista explícita
+ * del desempate o los miembros Presente con isEligible en este momento.
  */
 export function getCandidateNamesForElectionTally(
   election: Pick<ElectionForExclusion, 'candidates' | 'eligibleNames'>,
   members: MemberForElectionTally[]
 ): string[] {
-  if (election.candidates && election.candidates.length > 0) {
-    return [...election.candidates];
-  }
   if (Array.isArray(election.eligibleNames)) {
     return [...election.eligibleNames];
+  }
+  if (election.candidates && election.candidates.length > 0) {
+    return [...election.candidates];
   }
   return members
     .filter((m) => m.status === 'Presente' && m.isEligible)
@@ -57,11 +58,11 @@ export function getBallotBaseMembers<T extends MemberForElectionTally>(
   members: T[],
   election: Pick<ElectionForExclusion, 'candidates' | 'eligibleNames'>
 ): T[] {
-  if (election.candidates && election.candidates.length > 0) {
-    return members.filter((m) => election.candidates!.includes(m.name));
-  }
   if (Array.isArray(election.eligibleNames)) {
     return members.filter((m) => election.eligibleNames!.includes(m.name));
+  }
+  if (election.candidates && election.candidates.length > 0) {
+    return members.filter((m) => election.candidates!.includes(m.name));
   }
   return members.filter((m) => m.status === 'Presente' && m.isEligible);
 }
@@ -166,9 +167,10 @@ export function getElectedNamesForClosedElection(
 }
 
 /**
- * Nombres ya elegidos en elecciones anteriores (orden session) y cerradas,
- * respecto a la elección actual (no incluye la propia elección).
- * Una ronda de desempate se ubica en la posición de su elección original, no al final de la lista.
+ * Personas que ya no son elegibles para la elección indicada: quienes han salido elegidos en
+ * cualquier elección cerrada de la sesión (sea anterior o posterior en el orden), incluidas sus
+ * rondas de desempate cerradas. Se ignora la propia cadena de la elección (ella y sus desempates).
+ * Quien sale elegido sigue pudiendo votar; solo deja de poder ser votado.
  */
 export function getExcludedNamesForElection(
   session: {
@@ -180,22 +182,17 @@ export function getExcludedNamesForElection(
   currentElectionId: string,
   votes: SessionVotesMap
 ): Set<string> {
-  const ordered = getElectionsOrdered(session.elections, session.electionOrder);
   const allElections = Object.values(session.elections);
-  const current = session.elections[currentElectionId] ?? ordered.find((e) => e.id === currentElectionId);
-  const anchor = current ? findRootElection(current, allElections) : undefined;
-  const idx = ordered.findIndex((e) => e.id === (anchor?.id ?? currentElectionId));
+  const current = session.elections[currentElectionId] ?? allElections.find((e) => e.id === currentElectionId);
+  const currentRootId = current ? findRootElection(current, allElections).id : currentElectionId;
   const excluded = new Set<string>();
-  if (idx <= 0) return excluded;
 
-  for (let i = 0; i < idx; i++) {
-    const el = ordered[i];
-    // Los desempates se cuentan a través de su elección padre.
+  for (const el of allElections) {
+    // Los desempates se cuentan a través de su elección original.
     if (findParentElection(el, allElections)) continue;
-    if (el.status === 'Cerrada') {
-      for (const n of getElectedNamesForClosedElection(el, votes, session.members, allElections)) {
-        excluded.add(n);
-      }
+    if (el.id === currentRootId || el.status !== 'Cerrada') continue;
+    for (const n of getElectedNamesForClosedElection(el, votes, session.members, allElections)) {
+      excluded.add(n);
     }
   }
   return excluded;

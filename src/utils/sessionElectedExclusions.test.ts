@@ -101,22 +101,23 @@ describe('getExcludedNamesForElection', () => {
     expect([...ex].sort()).toEqual(['Dos', 'Uno']);
   });
 
-  it('respeta electionOrder: una elección posterior en el orden no excluye a la anterior', () => {
-    const members = [member({ key: 'x', name: 'Solo' })];
-    const e1: ElectionForExclusion = { id: 'e1', name: 'Primera', status: 'Cerrada', positionsToElect: 1 };
+  it('el orden no importa: quien sale elegido en cualquier elección cerrada deja de ser elegible en las demás', () => {
+    const members = [member({ key: 'x', name: 'Solo' }), member({ key: 'y', name: 'Otra' })];
+    const e1: ElectionForExclusion = { id: 'e1', name: 'Primera', status: 'Abierta', positionsToElect: 1 };
     const e2: ElectionForExclusion = { id: 'e2', name: 'Segunda', status: 'Cerrada', positionsToElect: 1 };
     const session = {
       elections: { e1, e2 },
       members,
-      electionOrder: ['e2', 'e1'],
+      electionOrder: ['e1', 'e2'],
     };
     const votes: SessionVotesMap = {
-      x: { e1: ['Solo'], e2: ['Solo'] },
+      x: { e2: ['Solo'] },
+      y: { e2: ['Solo'] },
     };
-    const exForE1 = getExcludedNamesForElection(session, 'e1', votes);
-    expect(exForE1.has('Solo')).toBe(true);
-    const exForE2 = getExcludedNamesForElection(session, 'e2', votes);
-    expect(exForE2.size).toBe(0);
+    // e2 va después en el orden, pero ya está cerrada y eligió a Solo.
+    expect(getExcludedNamesForElection(session, 'e1', votes).has('Solo')).toBe(true);
+    // Una elección nunca se excluye a sí misma.
+    expect(getExcludedNamesForElection(session, 'e2', votes).size).toBe(0);
   });
 });
 
@@ -301,7 +302,7 @@ describe('desempates enlazados y exclusiones por posición del padre', () => {
     ...['P', 'Q', 'R'].map((n) => member({ key: `k${n}`, name: n })),
   ];
 
-  it('un desempate no excluye a quien salió elegido en una elección posterior a su padre (escenario del bug)', () => {
+  it('quien sale elegido en otra elección mientras el desempate está pendiente deja de ser elegible en el desempate', () => {
     // A (presidencia) empata P/Q. Antes de resolverlo se vota B (secretaría) y sale Q. Después se abre A-desempate.
     const a = el('A', 'Presidencia', 1, {
       result: { electedNames: [], tiedNames: ['P', 'Q'], tiebreakerPositions: 1, tiedVoteCount: 2, tally: [], ballotCount: 4, presentCount: 4 },
@@ -316,25 +317,28 @@ describe('desempates enlazados y exclusiones por posición del padre', () => {
     });
     const session = { elections: { A: a, B: b, TB: tb }, members, electionOrder: null };
     const excluded = getExcludedNamesForElection(session, 'TB', {});
-    expect(excluded.has('Q')).toBe(false);
+    expect(excluded.has('Q')).toBe(true);
     expect(excluded.has('P')).toBe(false);
-    expect(voteSelectionsConflictWithPriorSessionElected(session, 'TB', {}, ['Q'])).toBe(false);
+    expect(voteSelectionsConflictWithPriorSessionElected(session, 'TB', {}, ['Q'])).toBe(true);
+    expect(voteSelectionsConflictWithPriorSessionElected(session, 'TB', {}, ['P'])).toBe(false);
   });
 
-  it('lo mismo con electionOrder que omite el desempate (queda al final de la lista)', () => {
+  it('la exclusión del desempate no depende de dónde quede en electionOrder', () => {
     const a = el('A', 'Presidencia', 1, { result: { electedNames: [], tiedNames: ['P', 'Q'], tiebreakerPositions: 1, tiedVoteCount: 2, tally: [], ballotCount: 4, presentCount: 4 } });
     const b = el('B', 'Secretaría', 2, { result: { electedNames: ['Q'], tiedNames: [], tiebreakerPositions: 0, tiedVoteCount: 0, tally: [], ballotCount: 4, presentCount: 4 } });
     const tb = el('TB', 'Desempate: Presidencia', 3, { status: 'Abierta', parentElectionId: 'A', candidates: ['P', 'Q'] });
-    const session = { elections: { A: a, B: b, TB: tb }, members, electionOrder: ['A', 'B'] };
-    expect(getExcludedNamesForElection(session, 'TB', {}).size).toBe(0);
+    for (const electionOrder of [null, ['A', 'B'], ['A', 'TB', 'B'], ['TB', 'B', 'A']]) {
+      const session = { elections: { A: a, B: b, TB: tb }, members, electionOrder };
+      expect([...getExcludedNamesForElection(session, 'TB', {})]).toEqual(['Q']);
+    }
   });
 
   it('compatibilidad con desempates antiguos enlazados solo por nombre', () => {
-    const a = el('A', 'Presidencia', 1, { result: { electedNames: [], tiedNames: ['P', 'Q'], tiebreakerPositions: 1, tiedVoteCount: 2, tally: [], ballotCount: 4, presentCount: 4 } });
-    const b = el('B', 'Secretaría', 2, { result: { electedNames: ['Q'], tiedNames: [], tiebreakerPositions: 0, tiedVoteCount: 0, tally: [], ballotCount: 4, presentCount: 4 } });
+    const a = el('A', 'Presidencia', 1, { result: { electedNames: ['R'], tiedNames: ['P', 'Q'], tiebreakerPositions: 1, tiedVoteCount: 2, tally: [], ballotCount: 4, presentCount: 4 } });
     const tbLegacy = el('TB', 'Desempate: Presidencia', 3, { status: 'Abierta', candidates: ['P', 'Q'] });
-    const session = { elections: { A: a, B: b, TB: tbLegacy }, members, electionOrder: null };
-    expect(getExcludedNamesForElection(session, 'TB', {}).has('Q')).toBe(false);
+    const session = { elections: { A: a, TB: tbLegacy }, members, electionOrder: null };
+    // El desempate antiguo se reconoce como parte de la cadena de A: no se excluye a sí mismo por A.
+    expect(getExcludedNamesForElection(session, 'TB', {}).size).toBe(0);
     expect(findTiebreakerElection(a, Object.values(session.elections))?.id).toBe('TB');
   });
 
@@ -421,9 +425,11 @@ describe('resultado y censo fijados', () => {
     expect(getCandidateNamesForElectionTally({ eligibleNames: [] }, members)).toEqual([]);
   });
 
-  it('la lista explícita de un desempate prevalece sobre el censo', () => {
+  it('el censo fijado al abrir prevalece sobre la lista explícita del desempate (ya viene filtrado)', () => {
     const members = [member({ key: '1', name: 'Ana' }), member({ key: '2', name: 'Bea' })];
-    const e: ElectionForExclusion = { id: 'x', name: 'E', status: 'Abierta', positionsToElect: 1, candidates: ['Bea'], eligibleNames: ['Ana', 'Bea'] };
+    const e: ElectionForExclusion = { id: 'x', name: 'E', status: 'Abierta', positionsToElect: 1, candidates: ['Ana', 'Bea'], eligibleNames: ['Bea'] };
     expect(getCandidateNamesForElectionTally(e, members)).toEqual(['Bea']);
+    // Desempate antiguo sin censo fijado: usa la lista explícita.
+    expect(getCandidateNamesForElectionTally({ candidates: ['Ana', 'Bea'] }, members)).toEqual(['Ana', 'Bea']);
   });
 });

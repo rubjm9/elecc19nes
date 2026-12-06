@@ -40,6 +40,11 @@ export const ERROR_MESSAGES = {
   SESSION_CREATION_ERROR: 'Error al crear la sesión',
   ELECTION_CREATION_ERROR: 'Error al crear la elección',
   VOTE_ERROR: 'Error al emitir el voto',
+  VOTE_VOTER_NOT_PRESENT: 'No constas como presente en esta sesión. Acércate al punto de acreditación.',
+  VOTE_VOTER_NOT_FOUND: 'Tu clave no corresponde a esta sesión. Vuelve a iniciar sesión.',
+  VOTE_CANDIDATE_NOT_ELIGIBLE:
+    'Alguna de las personas elegidas ya no es elegible (por ejemplo, ya ha salido elegida en otra votación). Revisa tu papeleta.',
+  VOTE_INVALID_SELECTIONS: 'La papeleta no es válida: elige una persona distinta para cada puesto.',
   VOTE_ELECTION_NOT_OPEN: 'Esta votación no está abierta. No se ha registrado tu voto.',
   VOTE_PRIOR_SESSION_ELECTED_CONFLICT:
     'No puedes votar por una persona ya elegida en una votación anterior de esta sesión.',

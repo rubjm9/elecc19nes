@@ -4,19 +4,17 @@ import {
   addDoc, 
   updateDoc, 
   deleteDoc,
-  getDoc,
   getDocs, 
   query,
   where,
   onSnapshot,
   writeBatch,
-  runTransaction,
   Timestamp,
 } from 'firebase/firestore';
-import type { DocumentData, DocumentReference } from 'firebase/firestore';
+import type { DocumentData } from 'firebase/firestore';
 import type { ElectionResultSnapshot } from '../utils/electionResults';
-import { buildElectionResultSnapshot } from '../utils/sessionElectedExclusions';
-import type { ElectionForExclusion, SessionVotesMap } from '../utils/sessionElectedExclusions';
+import { ELECTION_REJECTIONS } from '../utils/electionAuthority';
+import { callCastVote, callCloseElection, callOpenElection, getRejectionReason } from './functions';
 import { db } from './config';
 import bcrypt from 'bcryptjs';
 
@@ -50,6 +48,8 @@ export interface FirestoreElection {
   candidates?: string[];
   /** Solo en desempates: elección de la que son una ronda. */
   parentElectionId?: string;
+  /** Solo en desempates: número de ronda (1 = primer desempate). */
+  round?: number;
   /** Censo elegible fijado al abrir la elección. */
   eligibleNames?: string[];
   /** Resultado fijado al cerrar la elección. */
@@ -79,15 +79,21 @@ export interface FirestoreVote {
 /** Escritura local aplicada pero el servidor no confirmó a tiempo (p. ej. red inestable). */
 export const VOTE_CONFIRM_TIMEOUT_ERROR = 'VOTE_CONFIRM_TIMEOUT';
 /** Falta sessionId en el payload del voto. */
-export const VOTE_MISSING_SESSION_ERROR = 'MISSING_SESSION_ID';
+export const VOTE_MISSING_SESSION_ERROR = ELECTION_REJECTIONS.MISSING_SESSION;
 
 /** La elección no existe o no está Abierta en el momento de registrar el voto. */
-export const VOTE_ELECTION_CLOSED_ERROR = 'ELECTION_NOT_OPEN';
+export const VOTE_ELECTION_CLOSED_ERROR = ELECTION_REJECTIONS.ELECTION_NOT_OPEN;
 
 /** La elección no existe. */
-export const ELECTION_NOT_FOUND_ERROR = 'ELECTION_NOT_FOUND';
+export const ELECTION_NOT_FOUND_ERROR = ELECTION_REJECTIONS.ELECTION_NOT_FOUND;
 /** Transición de estado no válida (p. ej. cerrar una elección que no está Abierta). */
-export const ELECTION_INVALID_TRANSITION_ERROR = 'ELECTION_INVALID_TRANSITION';
+export const ELECTION_INVALID_TRANSITION_ERROR = ELECTION_REJECTIONS.ELECTION_INVALID_TRANSITION;
+
+/** Convierte un rechazo del servidor en Error(motivo) para que la UI muestre un mensaje claro. */
+function toRejectionError(error: unknown): unknown {
+  const reason = getRejectionReason(error);
+  return reason ? new Error(reason) : error;
+}
 
 const VOTE_SERVER_CONFIRM_MS = 25_000;
 
@@ -395,82 +401,29 @@ export class FirestoreService {
     }
   }
 
-  /**
-   * Abre una elección fijando el censo elegible (Presentes con isEligible) en ese instante.
-   * Idempotente si ya está Abierta; solo se abre desde Prevista.
-   */
+  /** Abre la elección en el servidor fijando el censo elegible (sin personas ya elegidas). */
   static async openElection(sessionId: string, electionId: string) {
-    const members = await this.getMembersBySession(sessionId);
-    const eligibleNames = members.filter((m) => m.status === 'Presente' && m.isEligible).map((m) => m.name);
-    const electionRef = doc(db, 'elections', electionId);
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(electionRef);
-      if (!snap.exists()) throw new Error(ELECTION_NOT_FOUND_ERROR);
-      const election = snap.data() as FirestoreElection;
-      if (election.status === 'Abierta') return;
-      if (election.status !== 'Prevista') throw new Error(ELECTION_INVALID_TRANSITION_ERROR);
-      tx.update(electionRef, { status: 'Abierta', eligibleNames });
-    });
+    try {
+      const res = await callOpenElection({ sessionId, electionId });
+      return res.data;
+    } catch (error) {
+      console.error('Error opening election:', error);
+      throw toRejectionError(error);
+    }
   }
 
   /**
-   * Cierra una elección y fija su resultado. Los votos de esta elección se releen dentro de la
-   * transacción (los votos escriben leyendo la elección, así que no pueden colarse tras el cierre).
-   * Idempotente si ya está Cerrada; solo se cierra desde Abierta.
+   * Cierra la elección en el servidor: fija el resultado y, si hay empate entre elegibles,
+   * crea la ronda de desempate (idempotente).
    */
   static async closeElection(sessionId: string, electionId: string) {
-    const [sessionSnap, electionsSnap, membersSnap, votesSnap] = await Promise.all([
-      getDoc(doc(db, 'sessions', sessionId)),
-      getDocs(query(collection(db, 'elections'), where('sessionId', '==', sessionId))),
-      getDocs(query(collection(db, 'members'), where('sessionId', '==', sessionId))),
-      getDocs(query(collection(db, 'votes'), where('sessionId', '==', sessionId))),
-    ]);
-    const members = membersSnap.docs.map((d) => d.data() as FirestoreMember);
-    const electionOrder = (sessionSnap.data()?.electionOrder as string[] | undefined) ?? null;
-    const elections: { [id: string]: ElectionForExclusion } = {};
-    electionsSnap.forEach((d) => {
-      elections[d.id] = { ...(d.data() as FirestoreElection), id: d.id } as ElectionForExclusion;
-    });
-
-    // Votos del resto de elecciones (para las exclusiones de elecciones antiguas sin resultado fijado).
-    const otherVotes: SessionVotesMap = {};
-    sortVoteDocsByCreatedAt(votesSnap.docs).forEach((d) => {
-      const v = d.data() as FirestoreVote;
-      if (v.electionId === electionId) return;
-      (otherVotes[v.voterKey] ??= {})[v.electionId] = v.selections;
-    });
-
-    // Documentos de voto de esta elección: los encontrados por consulta + los ids deterministas de cada miembro.
-    const voteRefs = new Map<string, DocumentReference>();
-    votesSnap.docs.filter((d) => d.data().electionId === electionId).forEach((d) => voteRefs.set(d.id, d.ref));
-    members.forEach((m) => {
-      const id = getVoteDocId(electionId, m.key);
-      if (!voteRefs.has(id)) voteRefs.set(id, doc(db, 'votes', id));
-    });
-
-    const electionRef = doc(db, 'elections', electionId);
-    await runTransaction(db, async (tx) => {
-      const electionSnap = await tx.get(electionRef);
-      if (!electionSnap.exists()) throw new Error(ELECTION_NOT_FOUND_ERROR);
-      const current = { ...(electionSnap.data() as FirestoreElection), id: electionId } as ElectionForExclusion;
-      if (current.status === 'Cerrada') return;
-      if (current.status !== 'Abierta') throw new Error(ELECTION_INVALID_TRANSITION_ERROR);
-
-      const freshVoteSnaps = await Promise.all([...voteRefs.values()].map((ref) => tx.get(ref)));
-      const votes: SessionVotesMap = { ...otherVotes };
-      sortVoteDocsByCreatedAt(freshVoteSnaps.filter((v) => v.exists())).forEach((v) => {
-        const data = v.data() as FirestoreVote;
-        votes[data.voterKey] = { ...(votes[data.voterKey] ?? {}), [electionId]: data.selections };
-      });
-
-      const result = buildElectionResultSnapshot(
-        { elections: { ...elections, [electionId]: current }, members, electionOrder },
-        electionId,
-        votes
-      );
-      if (!result) throw new Error(ELECTION_NOT_FOUND_ERROR);
-      tx.update(electionRef, { status: 'Cerrada', result });
-    });
+    try {
+      const res = await callCloseElection({ sessionId, electionId });
+      return res.data;
+    } catch (error) {
+      console.error('Error closing election:', error);
+      throw toRejectionError(error);
+    }
   }
 
   static async deleteElection(electionId: string) {
@@ -489,58 +442,35 @@ export class FirestoreService {
   }
 
   // === VOTOS ===
+  /**
+   * Registra el voto en el servidor (Cloud Function `castVote`), que valida elección Abierta,
+   * votante Presente y selecciones dentro del censo elegible, y escribe `${electionId}_${voterKey}`.
+   */
   static async castVote(vote: Omit<FirestoreVote, 'id' | 'createdAt'>) {
     try {
       if (!vote.sessionId || String(vote.sessionId).trim() === '') {
         throw new Error(VOTE_MISSING_SESSION_ERROR);
       }
-
-      const voteId = getVoteDocId(vote.electionId, vote.voterKey);
-      const voteRef = doc(db, 'votes', voteId);
-      const electionRef = doc(db, 'elections', vote.electionId);
-
-      // Documentos heredados (id aleatorio) del mismo votante y elección: se eliminan al escribir el definitivo.
-      const legacySnap = await getDocs(
-        query(
-          collection(db, 'votes'),
-          where('voterKey', '==', vote.voterKey),
-          where('electionId', '==', vote.electionId)
-        )
-      );
-      const legacyRefs = legacySnap.docs.filter((d) => d.id !== voteId).map((d) => d.ref);
-
-      // La transacción solo confirma con el servidor; si la elección se cierra entre medias, falla.
-      const transaction = runTransaction(db, async (tx) => {
-        const electionSnap = await tx.get(electionRef);
-        const election = electionSnap.exists() ? (electionSnap.data() as FirestoreElection) : null;
-        if (!election || election.status !== 'Abierta' || election.sessionId !== vote.sessionId) {
-          throw new Error(VOTE_ELECTION_CLOSED_ERROR);
-        }
-        legacyRefs.forEach((ref) => tx.delete(ref));
-        tx.set(voteRef, {
-          voterKey: vote.voterKey,
-          electionId: vote.electionId,
-          sessionId: vote.sessionId,
-          selections: vote.selections,
-          createdAt: Timestamp.now(),
-        });
-      });
-
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([
-          transaction,
+        const res = await Promise.race([
+          callCastVote({
+            sessionId: vote.sessionId,
+            electionId: vote.electionId,
+            voterKey: vote.voterKey,
+            selections: vote.selections,
+          }),
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(new Error(VOTE_CONFIRM_TIMEOUT_ERROR)), VOTE_SERVER_CONFIRM_MS);
           }),
         ]);
+        return res.data.voteId;
       } finally {
         if (timer) clearTimeout(timer);
       }
-      return voteId;
     } catch (error) {
       console.error('Error casting vote:', error);
-      throw error;
+      throw toRejectionError(error);
     }
   }
 

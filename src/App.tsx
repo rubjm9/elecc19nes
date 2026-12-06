@@ -22,6 +22,7 @@ import {
   electedSummaryText,
   tiebreakerElectionName,
 } from './utils/electionResults';
+import { ELECTION_REJECTIONS } from './utils/electionAuthority';
 import { VoterSessionView } from './components/VoterSessionView';
 import { ConfirmDeleteModal, Modal, NavigationButton } from './components/ui';
 import type { 
@@ -643,7 +644,9 @@ export default function App() {
       setError(
         msg === ELECTION_INVALID_TRANSITION_ERROR
           ? 'La elección ya no está en un estado que permita este cambio. Se ha actualizado la vista.'
-          : 'Error al actualizar el estado de la elección'
+          : msg === ELECTION_REJECTIONS.ELECTION_NOT_FOUND
+            ? 'La elección ya no existe.'
+            : 'Error al actualizar el estado de la elección (comprueba la conexión con el servidor).'
       );
     } finally {
       setLoading(false);
@@ -803,8 +806,16 @@ export default function App() {
       const msg = error instanceof Error ? error.message : '';
       if (msg === VOTE_CONFIRM_TIMEOUT_ERROR) {
         setError('No se ha podido confirmar con el servidor; comprueba la conexión e inténtalo de nuevo.');
-      } else if (msg === VOTE_ELECTION_CLOSED_ERROR) {
+      } else if (msg === VOTE_ELECTION_CLOSED_ERROR || msg === ELECTION_REJECTIONS.ELECTION_NOT_FOUND) {
         setError(ERROR_MESSAGES.VOTE_ELECTION_NOT_OPEN);
+      } else if (msg === ELECTION_REJECTIONS.VOTER_NOT_PRESENT) {
+        setError(ERROR_MESSAGES.VOTE_VOTER_NOT_PRESENT);
+      } else if (msg === ELECTION_REJECTIONS.VOTER_NOT_FOUND) {
+        setError(ERROR_MESSAGES.VOTE_VOTER_NOT_FOUND);
+      } else if (msg === ELECTION_REJECTIONS.CANDIDATE_NOT_ELIGIBLE) {
+        setError(ERROR_MESSAGES.VOTE_CANDIDATE_NOT_ELIGIBLE);
+      } else if (msg === ELECTION_REJECTIONS.INVALID_SELECTIONS) {
+        setError(ERROR_MESSAGES.VOTE_INVALID_SELECTIONS);
       } else if (msg === VOTE_MISSING_SESSION_ERROR) {
         setError('Error al asociar el voto a la sesión. Vuelve a iniciar sesión e inténtalo de nuevo.');
       } else {
