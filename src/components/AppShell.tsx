@@ -135,12 +135,9 @@ export const AppShell: React.FC<AppShellProps> = ({ page, onHome, children, read
             type="button"
             onClick={onHome}
             aria-label="Volver a la portada"
-            className="flex min-w-0 items-center gap-2.5 rounded-xl py-1 pr-2 text-cyan-900"
+            className="flex min-h-11 min-w-0 items-center rounded-xl pr-2 text-cyan-900"
           >
-            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-cyan-900 text-gold">
-              <BallotBox size={26} />
-            </span>
-            <span data-brand-label className="truncate text-sm font-bold tracking-tight text-left">
+            <span data-brand-label className="truncate font-display text-lg font-extrabold tracking-tight text-left">
               ELECC19NES
             </span>
           </button>
