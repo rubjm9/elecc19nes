@@ -23,7 +23,7 @@ import {
   tiebreakerElectionName,
 } from './utils/electionResults';
 import { VoterSessionView } from './components/VoterSessionView';
-import { ConfirmDeleteModal, Modal, NavigationButton, NineStar, CodeInput, Sheet } from './components/ui';
+import { ConfirmDeleteModal, Modal, NavigationButton, BallotBox, CodeInput, Sheet } from './components/ui';
 import { AppShell } from './components/AppShell';
 import { gsap, useGSAP, prefersReducedMotion } from './lib/motion';
 import type { 
@@ -864,7 +864,7 @@ export default function App() {
     if (initializing) {
       return (
         <div className="card-surface p-8 text-center">
-          <div className="mx-auto mb-4 grid h-16 w-16 place-items-center text-cyan-900"><span className="animate-spin"><NineStar size={56} strokeWidth={3} /></span></div>
+          <div className="mx-auto mb-4 grid h-16 w-16 place-items-center text-cyan-900"><span className="animate-pulse"><BallotBox size={60} /></span></div>
           <h2 className="text-xl font-extrabold text-cyan-900 mb-1">Preparando la sala</h2>
           <p className="text-slate-500">Conectando con Firebase</p>
         </div>
@@ -1668,14 +1668,12 @@ function VoteSuccessPage({ onBackToSession, onExit }: VoteSuccessPageProps) {
       .fromTo('[data-seal-check]', { strokeDashoffset: 1 }, { strokeDashoffset: 0, duration: 0.7, ease: 'power2.out' }, '-=0.35')
       .fromTo('[data-halo]', { scale: 0.6, opacity: 0.7 }, { scale: 2.1, opacity: 0, duration: 1.4, ease: 'power2.out' }, '-=0.7')
       .from('[data-success-copy] > *', { y: 18, opacity: 0, stagger: 0.08, duration: 0.7 }, '-=1');
-    gsap.to('[data-seal-star]', { rotation: 360, duration: 40, repeat: -1, ease: 'none', transformOrigin: '50% 50%' });
   }, { scope: ref });
   return (
     <div ref={ref} className="card-surface p-8 text-center overflow-hidden">
       <div className="relative mx-auto my-4 grid h-36 w-36 place-items-center">
         <span data-halo className="absolute inset-4 rounded-full bg-gold/60" />
-        <span data-seal-star className="absolute inset-0 text-gold-deep/40"><NineStar size={144} strokeWidth={0.9} /></span>
-        <div data-seal className="relative grid h-24 w-24 place-items-center rounded-full bg-cyan-900 text-white shadow-[0_18px_36px_-12px_rgb(11_47_56/0.7)]">
+                <div data-seal className="relative grid h-24 w-24 place-items-center rounded-full bg-cyan-900 text-white shadow-[0_18px_36px_-12px_rgb(11_47_56/0.7)]">
           <svg viewBox="0 0 24 24" width="46" height="46" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path data-seal-check d="M5 12.5l4.5 4.5L19 7.5" pathLength={1} strokeDasharray="1" />
           </svg>

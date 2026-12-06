@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import { gsap, ScrollTrigger, SplitText, useGSAP, prefersReducedMotion, revealIn } from '../lib/motion';
-import { NineStar } from './ui/NineStar';
+import { BallotBox } from './ui/BallotBox';
 
 interface AppShellProps {
   page: string;
@@ -9,7 +9,7 @@ interface AppShellProps {
   ready?: boolean;
 }
 
-const TITLE = "65 Convención Nacional de los Bahá'ís de España";
+const TITLE = 'ELECC19NES';
 
 const widthFor = (page: string) =>
   page === 'sessionManagement' ? 'md:max-w-5xl' : ['adminDashboard', 'superAdminPanel'].includes(page) ? 'md:max-w-2xl' : '';
@@ -106,12 +106,15 @@ export const AppShell: React.FC<AppShellProps> = ({ page, onHome, children, read
     const tl = gsap.timeline();
     if (firstLoad.current && isHome) {
       const h1 = root.current?.querySelector('[data-hero-title]') as HTMLElement | null;
-      const star = root.current?.querySelector('[data-hero] [data-nine-star] path');
+      const paper = root.current?.querySelector('[data-hero] [data-ballot-paper]');
+      const body = root.current?.querySelector('[data-hero] [data-ballot-body]');
       if (h1) {
-        const split = SplitText.create(h1, { type: 'words', mask: 'words' });
-        tl.from(split.words, { yPercent: 110, duration: 1, stagger: 0.07, ease: 'expo.out' }, 0.1);
+        const split = SplitText.create(h1, { type: 'chars', mask: 'chars' });
+        tl.from(split.chars, { yPercent: 115, duration: 1, stagger: 0.045, ease: 'expo.out' }, 0.35);
       }
-      if (star) tl.fromTo(star, { strokeDashoffset: 1 }, { strokeDashoffset: 0, duration: 1.6, ease: 'power2.inOut' }, 0);
+      // La papeleta cae en la ranura y la urna "recibe" el voto con un pequeño rebote
+      if (paper) tl.fromTo(paper, { y: -46, opacity: 0 }, { y: 0, opacity: 1, duration: 0.9, ease: 'power3.in' }, 0.1);
+      if (body) tl.fromTo(body, { y: 0 }, { y: 3, duration: 0.12, yoyo: true, repeat: 1, ease: 'power1.out' }, 0.95);
       tl.from('[data-hero-sub]', { opacity: 0, y: 14, duration: 0.8 }, 0.7);
       tl.from(el, { y: 60, opacity: 0, duration: 1, ease: 'expo.out' }, 0.55);
     } else {
@@ -135,10 +138,10 @@ export const AppShell: React.FC<AppShellProps> = ({ page, onHome, children, read
             className="flex min-w-0 items-center gap-2.5 rounded-xl py-1 pr-2 text-cyan-900"
           >
             <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-cyan-900 text-gold">
-              <NineStar size={22} strokeWidth={5} />
+              <BallotBox size={26} />
             </span>
             <span data-brand-label className="truncate text-sm font-bold tracking-tight text-left">
-              65 Convención · Elección de oficiales
+              ELECC19NES
             </span>
           </button>
         </div>
@@ -148,16 +151,19 @@ export const AppShell: React.FC<AppShellProps> = ({ page, onHome, children, read
         {isHome && (
           <section data-hero className="pt-6 pb-8 text-center">
             <div className="mx-auto mb-5 grid h-20 w-20 place-items-center rounded-[1.6rem] bg-cyan-900 text-gold shadow-[0_20px_40px_-16px_rgb(11_47_56/0.7)]">
-              <NineStar size={52} strokeWidth={2.4} />
+              <BallotBox size={58} />
             </div>
             <h1
               data-hero-title
               onClick={onHome}
-              className="mx-auto max-w-[17ch] text-[2.25rem] leading-[1.02] font-extrabold text-cyan-900 md:text-5xl"
+              className="mx-auto text-[3.4rem] leading-none font-extrabold tracking-tight text-cyan-900 md:text-7xl"
             >
               {TITLE}
             </h1>
-            <p data-hero-sub className="mt-3 text-base font-medium text-slate-500">Elección de oficiales de la mesa</p>
+            <div data-hero-sub className="mt-4 text-base font-medium text-slate-600">
+              <p className="text-balance">65 Convención Nacional de los Bahá'ís de España</p>
+              <p className="text-slate-500">Elección de oficiales de la mesa</p>
+            </div>
           </section>
         )}
         <div ref={content} className={`mx-auto w-full max-w-md ${widthFor(page)} ${isHome ? '' : 'pt-3'}`}>

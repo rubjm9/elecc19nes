@@ -3,7 +3,7 @@ import { gsap, useGSAP, prefersReducedMotion } from '../lib/motion';
 import type { VoterSessionViewProps } from '../types';
 import { useRealtimeSession, useRealtimeVotes } from '../hooks/useRealtimeData';
 import { getElectionsOrdered } from '../utils';
-import { NavigationButton, NineStar } from './ui';
+import { NavigationButton, BallotBox } from './ui';
 import type { Session, Election } from '../types';
 
 export const VoterSessionView: React.FC<VoterSessionViewProps> = ({
@@ -71,7 +71,7 @@ export const VoterSessionView: React.FC<VoterSessionViewProps> = ({
   if (!session) {
     return (
       <div className="card-surface p-8 text-center">
-        <div className="mx-auto mb-3 grid h-12 w-12 place-items-center text-cyan-900"><span className="animate-spin"><NineStar size={44} strokeWidth={3} /></span></div>
+        <div className="mx-auto mb-3 grid h-12 w-12 place-items-center text-cyan-900"><span className="animate-pulse"><BallotBox size={44} /></span></div>
         <p className="text-slate-500">Cargando sesión…</p>
       </div>
     );
@@ -95,7 +95,7 @@ export const VoterSessionView: React.FC<VoterSessionViewProps> = ({
       <div ref={listRef} className="space-y-3">
         {sessionLoading && elections.length === 0 ? (
           <div className="card-surface p-8 text-center">
-            <div className="mx-auto mb-2 grid h-9 w-9 place-items-center text-cyan-900"><span className="animate-spin"><NineStar size={32} strokeWidth={3} /></span></div>
+            <div className="mx-auto mb-2 grid h-9 w-9 place-items-center text-cyan-900"><span className="animate-pulse"><BallotBox size={32} /></span></div>
             <p className="text-slate-500 text-sm">Cargando elecciones…</p>
           </div>
         ) : elections.length === 0 ? (
