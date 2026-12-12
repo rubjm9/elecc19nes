@@ -16,15 +16,15 @@ export function VoterResultsPage({ electionId, onBack }: { electionId: string; o
   const nameOf = useMemo(() => buildNameResolver(members, election), [members, election]);
 
   return (
-    <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full">
-      <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver a la sesión</NavigationButton>
+    <div className="space-y-4">
+      <div data-reveal><NavigationButton onClick={onBack} variant="back">Volver a la sesión</NavigationButton></div>
       {!election || !outcome ? (
-        <p className="text-slate-500">Esta votación ya no existe.</p>
+        <div className="card-surface p-6"><p className="text-slate-500">Esta votación ya no existe.</p></div>
       ) : (
         <>
-          <h2 className="text-2xl font-bold text-cyan-700 mb-2">Resultados: {election.name}</h2>
+          <h2 data-reveal className="px-1 text-3xl font-extrabold leading-tight text-cyan-900">Resultados: {election.name}</h2>
           {!outcome.fromSnapshot ? (
-            <p className="text-slate-500">Los resultados estarán disponibles cuando se cierre la votación.</p>
+            <div data-reveal className="card-surface p-5"><p className="text-slate-500">Los resultados estarán disponibles cuando se cierre la votación.</p></div>
           ) : (
             <ResultsSummary election={election} outcome={outcome} nameOf={nameOf} />
           )}

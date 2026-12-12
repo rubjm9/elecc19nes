@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { gsap, useGSAP, prefersReducedMotion } from '../../lib/motion';
 
 export interface ModalProps {
   isOpen: boolean;
@@ -71,12 +72,23 @@ export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children }
     };
   }, [isOpen]);
 
+  useGSAP(() => {
+    if (!isOpen || prefersReducedMotion()) return;
+    const mobile = window.matchMedia('(max-width: 767px)').matches;
+    gsap.fromTo(overlayRef.current, { opacity: 0 }, { opacity: 1, duration: 0.25 });
+    gsap.fromTo(
+      contentRef.current,
+      mobile ? { yPercent: 100 } : { y: 24, scale: 0.96, opacity: 0 },
+      mobile ? { yPercent: 0, duration: 0.6 } : { y: 0, scale: 1, opacity: 1, duration: 0.5 },
+    );
+  }, { dependencies: [isOpen] });
+
   if (!isOpen) return null;
 
   return (
     <div
       ref={overlayRef}
-      className="fixed inset-0 bg-black/50 z-50 flex justify-center items-center p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-cyan-950/50 backdrop-blur-sm md:items-center md:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -84,18 +96,19 @@ export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children }
     >
       <div
         ref={contentRef}
-        className="bg-white rounded-lg shadow-xl w-full max-w-md md:max-w-lg p-6"
+        className="w-full max-h-[90dvh] overflow-y-auto rounded-t-[2rem] bg-[#f7fbfb] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl md:max-w-lg md:rounded-[2rem]"
         onClick={(e: React.MouseEvent) => e.stopPropagation()}
       >
-        <div className="flex justify-between items-center border-b border-slate-200 pb-3 mb-4">
-          <h3 id="modal-title" className="text-xl font-bold text-slate-800">
+        <div className="mx-auto -mt-2 mb-3 h-1.5 w-11 rounded-full bg-slate-300 md:hidden" />
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h3 id="modal-title" className="text-xl font-extrabold text-cyan-900">
             {title}
           </h3>
           <button
             ref={closeButtonRef}
             type="button"
             onClick={onClose}
-            className="text-slate-500 hover:text-slate-800 text-3xl leading-none min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2"
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-cyan-900/8 text-2xl leading-none text-slate-600 hover:bg-cyan-900/15"
             aria-label="Cerrar modal"
           >
             &times;

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ConfirmDeleteModal, Modal, NavigationButton } from '../components/ui';
+import { BallotBox, ConfirmDeleteModal, Modal, NavigationButton } from '../components/ui';
 import { MembersPanel } from '../components/admin/MembersPanel';
 import { ElectionsPanel } from '../components/admin/ElectionsPanel';
 import { ElectionDetail } from '../components/admin/ElectionDetail';
@@ -14,8 +14,8 @@ import type { Election, Member, User } from '../types';
 
 type DeleteTarget = { type: 'member'; member: Member } | { type: 'election'; election: Election };
 
-const cancelBtn = 'bg-slate-200 hover:bg-slate-300 font-bold py-2 px-4 rounded-lg';
-const primaryBtn = 'bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-2 px-4 rounded-lg';
+const cancelBtn = 'btn-soft';
+const primaryBtn = 'btn-primary';
 
 /** Gestión de una sesión (acreditación + elecciones + detalle). Debe montarse dentro de <SessionDataProvider mode="admin">. */
 export function SessionManagementPage({ user, onBack }: { user: User; onBack: () => void }) {
@@ -65,15 +65,15 @@ export function SessionManagementPage({ user, onBack }: { user: User; onBack: ()
 
   if (!session) {
     return (
-      <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full">
+      <div className="card-surface p-5 sm:p-6 w-full">
         <div className="text-center py-8">
           {error ? (
-            <p role="alert" className="text-red-500">No se ha podido cargar la sesión: {error}</p>
+            <p role="alert" className="text-rose-700">No se ha podido cargar la sesión: {error}</p>
           ) : ready ? (
             <p className="text-slate-500">La sesión ya no existe.</p>
           ) : (
             <>
-              <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-cyan-500 mx-auto mb-4"></div>
+              <div className="mx-auto mb-3 grid h-12 w-12 place-items-center text-cyan-900"><span className="animate-pulse"><BallotBox size={44} /></span></div>
               <p className="text-slate-500">Cargando sesión...</p>
             </>
           )}
@@ -136,7 +136,7 @@ export function SessionManagementPage({ user, onBack }: { user: User; onBack: ()
       aria-selected={activeTab === tab}
       tabIndex={activeTab === tab ? 0 : -1}
       onClick={() => setActiveTab(tab)}
-      className={`py-2 px-4 text-sm font-bold rounded-t-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2 ${activeTab === tab ? 'bg-white border-b-0 border border-slate-200' : 'bg-slate-100 border border-slate-200'}`}
+      className={`min-h-11 rounded-xl px-4 text-sm font-bold transition-all ${activeTab === tab ? 'bg-white text-cyan-900 shadow-md' : 'text-slate-600 hover:text-cyan-900'}`}
     >
       {label}
     </button>
@@ -146,13 +146,13 @@ export function SessionManagementPage({ user, onBack }: { user: User; onBack: ()
     <>
       <Modal isOpen={Boolean(closeTarget)} onClose={() => setCloseTarget(null)} title="Confirmar cierre">
         <p className="text-slate-600 mb-4">¿Estás seguro? Una vez cerrada no podrá votar nadie más.</p>
-        {pendingToClose > 0 && <p className="font-bold text-orange-600 mb-4">Atención: Todavía {pendingToClose === 1 ? 'falta 1 persona' : `faltan ${pendingToClose} personas`} por votar.</p>}
+        {pendingToClose > 0 && <p className="font-bold text-amber-700 mb-4">Atención: Todavía {pendingToClose === 1 ? 'falta 1 persona' : `faltan ${pendingToClose} personas`} por votar.</p>}
         <div className="flex justify-end gap-3 mt-4">
           <button type="button" onClick={() => setCloseTarget(null)} className={cancelBtn}>Cancelar</button>
           <button
             type="button"
             onClick={() => { if (closeTarget?.id) actions.changeStatus(closeTarget.id, 'Cerrada'); setCloseTarget(null); }}
-            className="bg-red-500 hover:bg-red-600 text-white font-bold py-2 px-4 rounded-lg"
+            className="btn-soft !bg-rose-600 !text-white hover:!bg-rose-700"
           >
             Cerrar elección
           </button>
@@ -178,7 +178,7 @@ export function SessionManagementPage({ user, onBack }: { user: User; onBack: ()
           onSubmit={(e) => { e.preventDefault(); actions.addMembers(newMembersList); setNewMembersList(''); setShowAddMembers(false); }}
           className="space-y-4"
         >
-          <textarea value={newMembersList} onChange={(e) => setNewMembersList(e.target.value)} rows={6} className="w-full bg-slate-50 border border-slate-200 p-2 rounded-lg" placeholder="Nombre, email@opcional.com - Una persona por línea"></textarea>
+          <textarea value={newMembersList} onChange={(e) => setNewMembersList(e.target.value)} rows={6} className="w-full p-3" placeholder="Nombre, email@opcional.com - Una persona por línea"></textarea>
           <div className="flex justify-end gap-3">
             <button type="button" onClick={() => setShowAddMembers(false)} className={cancelBtn}>Cancelar</button>
             <button type="submit" className={primaryBtn}>Añadir</button>
@@ -196,9 +196,9 @@ export function SessionManagementPage({ user, onBack }: { user: User; onBack: ()
           }}
           className="space-y-4"
         >
-          <input type="text" placeholder="Nombre de la elección" value={newElection.name} onChange={(e) => setNewElection({ ...newElection, name: e.target.value })} className="w-full bg-slate-50 border p-2 rounded-lg" required />
-          <textarea placeholder="Descripción / Instrucciones" value={newElection.description} onChange={(e) => setNewElection({ ...newElection, description: e.target.value })} className="w-full bg-slate-50 border p-2 rounded-lg" rows={3}></textarea>
-          <input type="number" placeholder="Puestos a elegir" value={newElection.positionsToElect} onChange={(e) => setNewElection({ ...newElection, positionsToElect: parseInt(e.target.value) })} className="w-full bg-slate-50 border p-2 rounded-lg" min="1" required />
+          <input type="text" placeholder="Nombre de la elección" value={newElection.name} onChange={(e) => setNewElection({ ...newElection, name: e.target.value })} className="w-full p-3" required />
+          <textarea placeholder="Descripción / Instrucciones" value={newElection.description} onChange={(e) => setNewElection({ ...newElection, description: e.target.value })} className="w-full p-3" rows={3}></textarea>
+          <input type="number" placeholder="Puestos a elegir" value={newElection.positionsToElect} onChange={(e) => setNewElection({ ...newElection, positionsToElect: parseInt(e.target.value) })} className="w-full p-3" min="1" required />
           <div className="flex justify-end gap-3">
             <button type="button" onClick={() => setShowCreateElection(false)} className={cancelBtn}>Cancelar</button>
             <button type="submit" className={primaryBtn}>Crear</button>
@@ -206,10 +206,14 @@ export function SessionManagementPage({ user, onBack }: { user: User; onBack: ()
         </form>
       </Modal>
 
-      <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full">
+      <div className="card-surface p-5 sm:p-6 w-full" data-reveal>
         <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver al panel</NavigationButton>
-        <h2 className="text-2xl font-bold text-cyan-700 mb-4">{session.name}</h2>
-        {error && <p role="alert" className="text-sm text-red-500 mb-4">Error de sincronización: {error}</p>}
+        <h2 className="text-3xl font-extrabold leading-tight text-cyan-900">{session.name}</h2>
+        <div className="mt-3 mb-5 flex flex-wrap gap-2" aria-label="Resumen de la sesión">
+          <span className="chip chip-open">{present} presentes</span>
+          <span className="chip chip-soon">{members.length} miembros</span>
+        </div>
+        {error && <p role="alert" className="text-sm text-rose-700 mb-4">Error de sincronización: {error}</p>}
 
         {isDesktop ? (
           // Escritorio: acreditación | elecciones | detalle (la tercera columna mide 0 mientras no hay panel).
@@ -219,10 +223,10 @@ export function SessionManagementPage({ user, onBack }: { user: User; onBack: ()
             <div className="relative min-w-0 overflow-hidden">
               {panelOpen && (
                 <div
-                  className={`absolute inset-0 z-10 flex flex-col overflow-auto border-l border-slate-200 pl-4 bg-white transition-opacity duration-300 ease-out motion-reduce:duration-0 ${panelClosing ? 'opacity-0' : panelAnimated ? 'opacity-100' : 'opacity-0'}`}
+                  className={`absolute inset-0 z-10 flex flex-col overflow-auto rounded-2xl bg-white/70 backdrop-blur-md p-4 border border-white transition-opacity duration-300 ease-out motion-reduce:duration-0 ${panelClosing ? 'opacity-0' : panelAnimated ? 'opacity-100' : 'opacity-0'}`}
                   aria-hidden={!panelAnimated && !panelClosing}
                 >
-                  <button type="button" onClick={closeDetailPanel} className="self-end flex items-center gap-2 font-bold text-cyan-600 hover:text-cyan-700 mb-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2 rounded">
+                  <button type="button" onClick={closeDetailPanel} className="btn-soft self-end !min-h-11 !px-4 text-sm mb-4">
                     Cerrar panel <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="9 18 15 12 9 6" /></svg>
                   </button>
                   {detailContent}
@@ -233,7 +237,7 @@ export function SessionManagementPage({ user, onBack }: { user: User; onBack: ()
         ) : panelOpen ? (
           // Móvil con panel abierto: solo el contenido del panel.
           <div className={`mt-4 transition-all duration-300 ease-out motion-reduce:duration-0 ${panelClosing ? 'opacity-0 translate-x-4' : panelAnimated ? 'opacity-100 translate-x-0' : 'opacity-0 translate-x-4'}`}>
-            <button type="button" onClick={closeDetailPanel} className="flex items-center gap-2 font-bold text-cyan-600 hover:text-cyan-700 mb-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2 rounded">
+            <button type="button" onClick={closeDetailPanel} className="btn-soft !min-h-11 !pl-2.5 !pr-4 mb-4">
               <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="15 18 9 12 15 6" /></svg>
               Volver
             </button>
@@ -241,7 +245,7 @@ export function SessionManagementPage({ user, onBack }: { user: User; onBack: ()
           </div>
         ) : (
           <>
-            <div role="tablist" className="border-b border-slate-200 mb-4 flex gap-2" aria-label="Secciones de gestión">
+            <div role="tablist" className="mb-4 grid grid-cols-2 gap-1 rounded-2xl bg-cyan-900/8 p-1" aria-label="Secciones de gestión">
               {tabButton('acreditacion', 'Acreditación')}
               {tabButton('elecciones', 'Elecciones')}
             </div>

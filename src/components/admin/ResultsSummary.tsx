@@ -21,22 +21,21 @@ export function ResultsSummary({ election, outcome, nameOf, showTally = false, a
   const hasOutcome = electedEntries.length > 0 || tiedCandidates.length > 0;
   return (
     <>
-      <div className="flex gap-4 text-center border-b border-slate-200 pb-4 mb-4">
-        <div className="flex-1">
-          <div className="text-2xl font-bold text-slate-700">{papeletasEmitidas}<span className="text-lg text-slate-400">/{totalPapeletas}</span></div>
-          <div className="text-sm text-slate-500">Papeletas emitidas</div>
-        </div>
+      <div data-reveal className="card-surface p-5 mb-3 flex items-baseline gap-2">
+        <span className="font-display text-5xl font-extrabold text-cyan-900">{papeletasEmitidas}</span>
+        <span className="text-2xl font-bold text-slate-400">/{totalPapeletas}</span>
+        <span className="ml-1 text-sm font-semibold text-slate-500">papeletas emitidas</span>
       </div>
-      <div className="mt-4 mb-4 space-y-2">
+      <div data-reveal className="card-surface p-5 mb-3 space-y-2 empty:hidden">
         {hasOutcome ? (
           <>
             {electedEntries.length > 0 && (
               <p className="text-slate-800">
-                <span className="font-semibold">Los primeros {election.positionsToElect}:</span> {electedSummaryText(electedEntries, nameOf)}{tiedCandidates.length === 0 ? '.' : ''}
+                <span className="font-bold text-cyan-900">Los primeros {election.positionsToElect}:</span> {electedSummaryText(electedEntries, nameOf)}{tiedCandidates.length === 0 ? '.' : ''}
               </p>
             )}
             {tiedCandidates.length > 0 && (
-              <p className="text-slate-800 font-semibold">
+              <p className="text-slate-800 font-bold">
                 Empate para los {tiebreakerPositions} puesto(s) restantes entre {tiedCandidates.map(nameOf).join(', ')} con {getVoteText(tiedVoteCount)}.
               </p>
             )}
@@ -49,13 +48,13 @@ export function ResultsSummary({ election, outcome, nameOf, showTally = false, a
       {showTally && (
         <div className="space-y-3 overflow-y-auto scroll-list pr-2">
           {sortedResults.map(([id, count], index) => (
-            <div key={id} className="bg-slate-50 p-3 rounded-lg border border-slate-200">
-              <div className="flex justify-between items-center text-slate-800">
-                <span className="font-semibold">{index + 1}. {nameOf(id)}</span>
-                <span className="font-bold text-cyan-600">{getVoteText(count)}</span>
+            <div key={id} className="card-surface !rounded-2xl p-4">
+              <div className="flex justify-between items-center gap-3 text-slate-800">
+                <span className="flex min-w-0 items-center gap-3 font-bold"><span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-cyan-900 text-sm text-gold">{index + 1}</span><span className="truncate">{nameOf(id)}</span></span>
+                <span className="shrink-0 font-bold text-cyan-700">{getVoteText(count)}</span>
               </div>
-              <div className="w-full bg-slate-200 rounded-full h-2.5 mt-2">
-                <div className="bg-cyan-500 h-2.5 rounded-full transition-[width] duration-300 ease-out motion-reduce:duration-0" style={{ width: maxVotes > 0 ? `${(count / maxVotes) * 100}%` : '0%' }} />
+              <div className="w-full bg-cyan-900/10 rounded-full h-2.5 mt-3 overflow-hidden">
+                <div className="bg-gradient-to-r from-cyan-500 to-gold h-2.5 rounded-full transition-[width] duration-300 ease-out motion-reduce:duration-0" style={{ width: maxVotes > 0 ? `${(count / maxVotes) * 100}%` : '0%' }} />
               </div>
             </div>
           ))}

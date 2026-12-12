@@ -69,29 +69,29 @@ export function SuperAdminPage({ currentUid, onBack }: { currentUid: string; onB
   };
 
   const sortedAdmins = [...admins].sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
-  const inputClass = 'w-full bg-slate-50 border border-slate-200 p-3 rounded-lg';
+  const inputClass = 'w-full p-3';
   return (
-    <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200 w-full">
+    <div className="card-surface p-5 sm:p-6 w-full" data-reveal>
       <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver al panel</NavigationButton>
-      <h2 className="text-2xl font-bold text-cyan-700 mb-4">Gestionar administradores</h2>
-      <div className="mb-6 border-t border-slate-200 pt-4">
-        <h3 className="text-lg font-semibold text-slate-700 mb-2">Crear nuevo administrador</h3>
+      <h2 className="text-3xl font-extrabold text-cyan-900 mb-4">Gestionar administradores</h2>
+      <div className="mb-6 rounded-2xl bg-white/60 p-4">
+        <h3 className="text-xl font-extrabold text-cyan-900 mb-3">Crear nuevo administrador</h3>
         <form onSubmit={handleSubmit} className="space-y-3">
           <input type="text" value={name} onChange={(e) => setName(e.target.value)} className={inputClass} placeholder="Nombre completo" disabled={loading} />
           <input type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass} placeholder="Email" disabled={loading} />
           <input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass} placeholder="Contraseña (mínimo 8 caracteres)" disabled={loading} />
-          <button type="submit" disabled={loading} className="w-full bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-2 rounded-lg shadow disabled:opacity-50">Crear administrador</button>
+          <button type="submit" disabled={loading} className="btn-primary w-full">Crear administrador</button>
         </form>
       </div>
-      <h3 className="text-lg font-semibold text-slate-700 border-b border-slate-200 pb-2 mb-4">Lista de administradores</h3>
+      <h3 className="text-xl font-extrabold text-cyan-900 mb-3">Lista de administradores</h3>
       <div className="space-y-2 max-h-60 scroll-list pr-2">
         {sortedAdmins.map((admin) => (
-          <div key={admin.uid} className="bg-slate-100 p-3 pr-8 rounded-lg flex justify-between items-center relative">
+          <div key={admin.uid} className="rounded-2xl bg-white/80 shadow-sm p-3 pr-14 flex justify-between items-center relative">
             {admin.role === 'admin' && admin.uid !== currentUid && (
-              <button type="button" onClick={() => setDeleteTarget({ uid: admin.uid, adminName: admin.name })} className="absolute top-2 right-2 min-w-[44px] min-h-[44px] p-2 flex items-center justify-center rounded-lg text-red-600 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2" aria-label="Eliminar administrador" title="Eliminar"><TrashIcon /></button>
+              <button type="button" onClick={() => setDeleteTarget({ uid: admin.uid, adminName: admin.name })} className="absolute top-1/2 -translate-y-1/2 right-2 min-w-11 min-h-11 p-2 flex items-center justify-center rounded-xl text-rose-600 hover:bg-rose-100" aria-label="Eliminar administrador" title="Eliminar"><TrashIcon /></button>
             )}
             <div>
-              <p className="font-semibold text-slate-800">{admin.name}{admin.role === 'superadmin' && <span className="ml-2 text-xs font-semibold text-slate-500">superadmin</span>}</p>
+              <p className="font-bold text-cyan-900">{admin.name}{admin.role === 'superadmin' && <span className="chip chip-soon ml-2 !py-0.5 !text-xs">superadmin</span>}</p>
               <p className="text-sm text-slate-500">{admin.email ?? admin.username}</p>
             </div>
           </div>

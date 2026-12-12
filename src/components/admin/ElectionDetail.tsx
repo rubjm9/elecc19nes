@@ -48,24 +48,24 @@ export function ElectionDetail({ election, view, onDone }: { election: Election;
   if (view === 'progress') {
     return (
       <>
-        <h3 className="text-lg font-semibold text-slate-700 border-b border-slate-200 pb-2 mb-4">Progreso: {election.name}</h3>
+        <h3 className="text-xl font-extrabold text-cyan-900 mb-3">Progreso: {election.name}</h3>
         <div className="flex justify-between text-sm text-slate-500 mb-1"><span>Participación</span><span>{voted} / {present.length}</span></div>
-        <div className="w-full bg-slate-200 rounded-full h-2.5 mb-4">
-          <div className="bg-cyan-500 h-2.5 rounded-full transition-[width] duration-300 ease-out motion-reduce:duration-0" style={{ width: `${present.length > 0 ? (voted / present.length) * 100 : 0}%` }} />
+        <div className="w-full bg-cyan-900/10 rounded-full h-2.5 mb-4 overflow-hidden">
+          <div className="bg-gradient-to-r from-cyan-500 to-gold h-2.5 rounded-full transition-[width] duration-300 ease-out motion-reduce:duration-0" style={{ width: `${present.length > 0 ? (voted / present.length) * 100 : 0}%` }} />
         </div>
-        <h4 className="font-semibold text-slate-700 mt-4 mb-2">Estado de votantes</h4>
+        <h4 className="font-bold text-cyan-900 mt-5 mb-2">Estado de votantes</h4>
         <div className="space-y-2 flex-1 min-h-0 max-h-96 md:max-h-none overflow-y-auto scroll-list pr-2">
           {sortedMembers.map((member) => {
             const hasVoted = Boolean(votes[member.key]?.[electionId]);
             return (
-              <div key={member.id} className="bg-slate-100 p-2 rounded-lg flex items-center justify-between">
-                <p>{member.name}</p>
+              <div key={member.id} className="rounded-2xl bg-white/80 px-3 py-2.5 shadow-sm flex items-center justify-between gap-2">
+                <p className="min-w-0 truncate font-medium">{member.name}</p>
                 {hasVoted ? (
-                  <span className="flex items-center gap-2 text-sm text-green-600"><CheckCircleIcon /> Votó</span>
+                  <span className="flex items-center gap-2 text-sm font-semibold text-emerald-700 shrink-0"><CheckCircleIcon /> Votó</span>
                 ) : member.status === 'Presente' ? (
-                  <span className="flex items-center gap-2 text-sm text-orange-600"><ClockIcon /> Pendiente</span>
+                  <span className="flex items-center gap-2 text-sm font-semibold text-amber-700 shrink-0"><ClockIcon /> Pendiente</span>
                 ) : (
-                  <span className="flex items-center gap-2 text-sm text-red-600"><XCircleIcon /> No presente</span>
+                  <span className="flex items-center gap-2 text-sm font-semibold text-rose-700 shrink-0"><XCircleIcon /> No presente</span>
                 )}
               </div>
             );
@@ -80,7 +80,7 @@ export function ElectionDetail({ election, view, onDone }: { election: Election;
   const needsManualTiebreaker = election.status === 'Cerrada' && outcome.tiedCandidates.length > 0 && !tiebreakerElection;
   return (
     <>
-      <h3 className="text-lg font-semibold text-slate-700 border-b border-slate-200 pb-2 mb-4">Resultados: {election.name}</h3>
+      <h3 className="text-xl font-extrabold text-cyan-900 mb-3">Resultados: {election.name}</h3>
       <ResultsSummary
         election={election}
         outcome={outcome}
@@ -89,7 +89,7 @@ export function ElectionDetail({ election, view, onDone }: { election: Election;
         action={
           needsManualTiebreaker ? (
             <div className="my-4">
-              <button type="button" onClick={onCreateTiebreaker} className="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold py-2 rounded-lg">Crear votación de desempate</button>
+              <button type="button" onClick={onCreateTiebreaker} className="btn-soft w-full !bg-amber-400 !text-cyan-950 hover:!bg-amber-300">Crear votación de desempate</button>
             </div>
           ) : null
         }

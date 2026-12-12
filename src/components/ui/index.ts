@@ -13,3 +13,6 @@ export type { NavigationButtonProps } from './NavigationButton';
 export type { InputProps } from './Input';
 export type { TextareaProps } from './Textarea';
 export type { SelectProps, SelectOption } from './Select';
+export { BallotBox } from './BallotBox';
+export { CodeInput } from './CodeInput';
+export { Sheet } from './Sheet';

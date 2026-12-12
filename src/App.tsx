@@ -11,6 +11,8 @@ import { VoterSessionPage } from './pages/VoterSessionPage';
 import { BallotPage } from './pages/BallotPage';
 import { VoteSuccessPage } from './pages/VoteSuccessPage';
 import { VoterResultsPage } from './pages/VoterResultsPage';
+import { AppShell } from './components/AppShell';
+import { BallotBox } from './components/ui';
 
 type Page =
   | 'home'
@@ -44,10 +46,9 @@ function AppContent() {
     // Mostrar pantalla de carga durante la inicialización
     if (auth.initializing) {
       return (
-        <div className="text-center p-8 bg-white rounded-lg shadow-xl border border-slate-200">
-          <div className="animate-spin rounded-full h-16 w-16 border-b-2 border-cyan-500 mx-auto mb-4"></div>
-          <h2 className="text-xl font-bold text-slate-800 mb-2">Inicializando aplicación...</h2>
-          <p className="text-slate-500">Conectando con Firebase</p>
+        <div className="card-surface p-8 text-center">
+          <div className="mx-auto mb-4 grid h-16 w-16 place-items-center text-cyan-900"><span className="animate-pulse"><BallotBox size={60} /></span></div>
+          <h2 className="text-xl font-extrabold text-cyan-900">Cargando la plataforma…</h2>
         </div>
       );
     }
@@ -110,51 +111,11 @@ function AppContent() {
     }
   };
 
-  return ( <> <style>{`@import url('https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,700;9..40,900&display=swap');
-
-    @keyframes gradientShift {
-      0% {
-        background-position: 0% 50%;
-      }
-      50% {
-        background-position: 100% 50%;
-      }
-      100% {
-        background-position: 0% 50%;
-      }
-    }
-
-    .animated-gradient {
-      background: linear-gradient(135deg,rgb(213, 252, 254) 0%,rgb(244, 253, 253) 50%,rgb(187, 247, 252) 100%);
-      background-size: 200% 200%;
-      animation: gradientShift 12s ease-in-out infinite;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .animated-gradient {
-        animation: none;
-      }
-    }
-  `}</style> <div className="min-h-screen min-[height:100dvh] animated-gradient flex flex-col font-sans pb-[env(safe-area-inset-bottom)]" style={{ fontFamily: "'DM Sans', sans-serif" }}> 
-    {/* Contenido principal centrado con H1 integrado */}
-    <div className="flex-1 flex flex-col items-center justify-center p-4">
-      {/* H1 integrado en el contenido principal */}
-      <h1 
-        onClick={goHome} 
-        className="text-3xl md:text-4xl tracking-wider text-cyan-600 cursor-pointer hover:text-cyan-700 transition-colors mb-1 text-center max-w-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2 rounded" 
-        style={{fontWeight: 900}}
-        title="Haz clic para volver a la portada"
-        aria-label="Volver a la portada"
-      >
-        65 Convención Nacional de los Bahá'ís de España
-      </h1>
-      <p className="text-slate-600 text-lg mb-6 text-center">Elección de oficiales de la mesa</p>
-      
-      {/* Contenido de la página: más ancho en desktop para vistas de administración */}
-      <div className={`w-full max-w-md ${page === 'sessionManagement' ? 'md:max-w-5xl' : ['adminDashboard', 'superAdminPanel'].includes(page) ? 'md:max-w-2xl' : ''}`}>
-        {renderPage()}
-      </div>
-    </div>
-  </div> </> );
+  return (
+    <AppShell page={page} onHome={goHome} ready={!auth.initializing}>
+      {renderPage()}
+    </AppShell>
+  );
 }
 
 export default function App() {

@@ -22,11 +22,11 @@ export function NotifyProvider({ children }: { children: ReactNode }) {
     <NotifyContext.Provider value={notify}>
       {children}
       {toast && (
-        <div className="fixed inset-x-4 bottom-4 z-[60] flex justify-center pointer-events-none">
+        <div className="fixed inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-[70] flex justify-center pointer-events-none">
           <div
             role={toast.kind === 'error' ? 'alert' : 'status'}
-            className={`pointer-events-auto max-w-md rounded-lg px-4 py-3 text-sm font-medium shadow-lg text-white ${
-              toast.kind === 'error' ? 'bg-red-600' : 'bg-slate-700'
+            className={`toast-in pointer-events-auto max-w-md rounded-2xl px-5 py-3.5 text-sm font-semibold text-white shadow-[0_18px_40px_-14px_rgb(7_31_38/0.6)] ${
+              toast.kind === 'error' ? 'bg-rose-600' : 'bg-cyan-900'
             }`}
           >
             {toast.message}

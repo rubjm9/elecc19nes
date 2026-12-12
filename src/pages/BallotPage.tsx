@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
-import { NavigationButton } from '../components/ui';
+import { NavigationButton, Sheet } from '../components/ui';
+import { gsap, useGSAP, prefersReducedMotion } from '../lib/motion';
 import { ERROR_MESSAGES } from '../constants';
 import { useSessionData } from '../context/sessionDataContext';
 import { getAllowedCandidateIds } from '../utils/electionAuthority';
@@ -22,6 +23,8 @@ export function BallotPage({ electionId, previousVotes, onVote, onBack }: Props)
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const [openSlot, setOpenSlot] = useState<number | null>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
 
   const candidates = useMemo(() => {
     if (!election) return [];
@@ -31,11 +34,24 @@ export function BallotPage({ electionId, previousVotes, onVote, onBack }: Props)
       .sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
   }, [election, view, votes, electionId]);
 
+  // La barra de progreso avanza con cada voto elegido (calculado aquí para no romper el orden de hooks)
+  const positionsForProgress = election?.positionsToElect ?? 0;
+  const candidateIdSet = new Set(candidates.map((c) => c.id));
+  const filledCount = Array.from({ length: positionsForProgress }, (_, i) => selections[i]).filter((v) => v && candidateIdSet.has(v)).length;
+  useGSAP(() => {
+    if (!progressRef.current) return;
+    gsap.to(progressRef.current, {
+      scaleX: positionsForProgress > 0 ? filledCount / positionsForProgress : 0,
+      duration: prefersReducedMotion() ? 0 : 0.6,
+      ease: 'expo.out',
+    });
+  }, { dependencies: [filledCount, positionsForProgress] });
+
   if (!election) {
     return (
-      <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200">
-        <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver a la sesión</NavigationButton>
-        <p className="text-slate-500">Esta votación ya no existe.</p>
+      <div className="space-y-4">
+        <NavigationButton onClick={onBack} variant="back">Volver a la sesión</NavigationButton>
+        <div className="card-surface p-6"><p className="text-slate-500">Esta votación ya no existe.</p></div>
       </div>
     );
   }
@@ -68,61 +84,116 @@ export function BallotPage({ electionId, previousVotes, onVote, onBack }: Props)
     }
   };
 
+  const chooseCandidate = (slot: number, id: string) => {
+    const next = [...slots];
+    next[slot] = id;
+    setSelections(next);
+    setOpenSlot(null);
+    if (!prefersReducedMotion()) {
+      requestAnimationFrame(() => {
+        gsap.fromTo(`[data-slot="${slot}"]`, { scale: 0.97 }, { scale: 1, duration: 0.7, ease: 'elastic.out(1, 0.45)' });
+      });
+    }
+  };
+  const nameById = new Map(candidates.map((c) => [c.id, c.name]));
+
   return (
-    <div className="bg-white p-6 rounded-lg shadow-xl border border-slate-200">
-      <NavigationButton onClick={onBack} variant="back" className="mb-4">Volver a la sesión</NavigationButton>
-      <h2 className="text-2xl font-bold mb-2 text-cyan-700">{election.name}</h2>
-      <p className="text-slate-500 mb-4 italic">{election.description}</p>
+    <div className="space-y-4">
+      <div data-reveal><NavigationButton onClick={onBack} variant="back">Volver a la sesión</NavigationButton></div>
+      <div data-reveal className="px-1">
+        <h2 className="text-3xl font-extrabold leading-tight text-cyan-900">{election.name}</h2>
+        {election.description && <p className="mt-1.5 text-slate-500">{election.description}</p>}
+        <p className="mt-3"><span className="chip chip-soon">Elige a {positions} {positions === 1 ? 'persona' : 'personas'}</span></p>
+      </div>
       {!isOpen && (
-        <div role="alert" className="bg-red-50 border-l-4 border-red-500 text-red-900 p-4 mb-6 rounded-r-lg">
+        <div data-reveal role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-rose-900">
           <p className="font-bold">Esta votación no está abierta</p>
           <p className="text-sm mt-1">Ya no es posible emitir ni modificar el voto.</p>
         </div>
       )}
       {isOpen && cannotCompleteBallot && (
-        <div role="alert" className="bg-orange-50 border-l-4 border-orange-500 text-orange-900 p-4 mb-6 rounded-r-lg">
+        <div data-reveal role="alert" className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-900">
           <p className="font-bold">No se puede completar la papeleta</p>
           <p className="text-sm mt-1">Hay {candidates.length} candidato(s) elegible(s) y se requieren {positions} puesto(s). Quien ya ha resultado elegido en una votación anterior de esta sesión no puede volver a figurar como candidato.</p>
         </div>
       )}
       {previousVotes.length > 0 && (
-        <div className="bg-yellow-100 border-l-4 border-yellow-500 text-yellow-700 p-4 mb-6 rounded-r-lg">
+        <div data-reveal className="rounded-2xl bg-gold/20 p-4 text-amber-900">
           <p className="font-bold">Ya has votado en esta elección.</p>
           <p className="text-sm">Puedes modificar tu voto hasta que se cierre la votación.</p>
         </div>
       )}
-      <p className="text-slate-500 mb-6">Debes elegir a {positions} persona(s).</p>
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-        {slots.map((value, index) => (
-          <div key={index}>
-            <label htmlFor={`vote-${index}`} className="block text-sm font-medium text-slate-600 mb-1">Voto {index + 1}</label>
-            <select
+      <form onSubmit={handleSubmit} className="space-y-3">
+        {slots.map((value, index) => {
+          const chosenName = value ? nameById.get(value) ?? '' : '';
+          return (
+            <button
+              key={index}
+              type="button"
               id={`vote-${index}`}
-              value={value}
-              onChange={(e) => {
-                const next = [...slots];
-                next[index] = e.target.value;
-                setSelections(next);
-              }}
+              data-reveal
+              data-slot={index}
               disabled={locked}
-              className="w-full bg-slate-50 border border-slate-200 rounded-lg p-3 disabled:opacity-50"
+              onClick={() => setOpenSlot(index)}
+              aria-haspopup="dialog"
+              aria-label={`Voto ${index + 1}: ${chosenName || 'sin elegir'}`}
+              className={`card-surface flex w-full items-center gap-4 !rounded-[1.4rem] p-4 text-left transition-colors disabled:opacity-50 ${chosenName ? '!bg-white' : ''}`}
             >
-              <option value="" disabled>Selecciona una persona...</option>
-              {candidates.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
+              <span className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl font-display text-xl font-extrabold transition-colors ${chosenName ? 'bg-cyan-900 text-gold' : 'bg-cyan-900/8 text-cyan-800'}`}>
+                {chosenName ? (
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+                ) : index + 1}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold text-slate-500">Voto {index + 1}</span>
+                <span className={`block truncate text-lg font-bold ${chosenName ? 'text-cyan-900' : 'text-slate-400'}`}>{chosenName || 'Toca para elegir'}</span>
+              </span>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-slate-400" aria-hidden="true"><polyline points="9 6 15 12 9 18" /></svg>
+            </button>
+          );
+        })}
+        {error && (
+          <div role="alert" className="rounded-2xl bg-rose-50 border border-rose-200 p-3">
+            <p className="text-rose-700 text-sm text-center font-medium">{error}</p>
           </div>
-        ))}
-        {error && <div role="alert"><p className="text-red-500 mt-4 text-center">{error}</p></div>}
-        <button
-          type="submit"
-          disabled={locked}
-          className="mt-4 bg-gradient-to-r from-cyan-500 to-cyan-600 hover:from-cyan-600 hover:to-cyan-700 text-white font-bold py-3 rounded-lg shadow-md disabled:opacity-50 disabled:pointer-events-none"
-        >
-          {submitting ? 'Enviando...' : previousVotes.length > 0 ? 'Modificar papeleta' : 'Emitir mi voto'}
-        </button>
+        )}
+        <div data-reveal className="sticky bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 pt-2">
+          <div className="card-surface !rounded-[1.6rem] p-3 space-y-3">
+            <div className="px-1 text-sm font-semibold text-slate-600">{filledCount} de {positions} votos elegidos</div>
+            <div className="h-1.5 overflow-hidden rounded-full bg-cyan-900/10">
+              <div ref={progressRef} className="h-full origin-left rounded-full bg-gradient-to-r from-cyan-500 to-gold" style={{ transform: 'scaleX(0)' }} />
+            </div>
+            <button type="submit" disabled={locked} className="btn-primary w-full">
+              {submitting ? 'Enviando…' : previousVotes.length > 0 ? 'Modificar papeleta' : 'Emitir mi voto'}
+            </button>
+          </div>
+        </div>
       </form>
+
+      <Sheet isOpen={openSlot !== null} onClose={() => setOpenSlot(null)} title={openSlot !== null ? `Voto ${openSlot + 1}` : ''}>
+        <ul role="listbox" aria-label="Candidatos" className="space-y-2">
+          {candidates.map((c) => {
+            const slot = openSlot ?? 0;
+            const takenIdx = slots.findIndex((x, i) => x === c.id && i !== slot);
+            const isCurrent = slots[slot] === c.id;
+            return (
+              <li key={c.id} data-sheet-item>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={isCurrent}
+                  onClick={() => chooseCandidate(slot, c.id)}
+                  className={`flex min-h-14 w-full items-center gap-3 rounded-2xl px-4 py-3 text-left font-semibold transition-colors ${isCurrent ? 'bg-cyan-900 text-white' : 'bg-white text-slate-800 hover:bg-cyan-50'}`}
+                >
+                  <span className="min-w-0 flex-1 truncate">{c.name}</span>
+                  {takenIdx >= 0 && !isCurrent && <span className="chip chip-soon shrink-0">En voto {takenIdx + 1}</span>}
+                  {isCurrent && <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-gold" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </Sheet>
     </div>
   );
 }
